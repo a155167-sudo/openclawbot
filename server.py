@@ -36,6 +36,7 @@ from linebot.models import (
 ImageSendMessage,
 )
 from openai import OpenAI
+from ai_router import build_ai_client, log_available_gemini_models
 from apscheduler.schedulers.background import BackgroundScheduler
 from contextlib import asynccontextmanager, closing
 from fastapi.responses import FileResponse, HTMLResponse, Response
@@ -3733,7 +3734,9 @@ def health_check():
     return {"status": "ok", "service": "openclawbot"}
 
 
-client = OpenAI(api_key=OPENAI_API_KEY)
+# AI 供應商：預設 OpenAI；AI_PROVIDER=gemini 時改走 Gemini（失敗自動退回 OpenAI）。見 ai_router.py。
+client = build_ai_client(OPENAI_API_KEY)
+log_available_gemini_models(client)
 line_bot_api = LineBotApi(LINE_ACCESS_TOKEN)
 handler = WebhookHandler(LINE_CHANNEL_SECRET)
 user_memory = user_memory_store.PersistentUserMemory(lambda: DB_PATH)
