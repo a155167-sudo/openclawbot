@@ -114,3 +114,10 @@ def test_build_without_gemini_key_stays_on_openai():
     router = build_ai_client("sk-test", {"AI_PROVIDER": "gemini", "GEMINI_API_KEY": "k"}, log=logs.append)
     assert router.uses_gemini
     assert str(router.gemini.base_url).startswith("https://generativelanguage.googleapis.com/v1beta/openai")
+
+
+def test_effective_model_reports_real_model():
+    router, _ = _router({"AI_PROVIDER": "gemini", "GEMINI_MODEL_SMART": "g-smart"}, gemini=FakeClient("gemini"))
+    assert router.effective_model("gpt-4o") == "g-smart"
+    router, _ = _router({})
+    assert router.effective_model("gpt-4o") == "gpt-4o"
