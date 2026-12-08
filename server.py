@@ -4857,8 +4857,9 @@ def ai_draft_dietitian_health_check(case_id: str, actor_id: str):
     _health_check_ai_draft_last_by_case[case_id] = now
     _health_check_ai_draft_calls[:] = recent + [now]
     fields = ai_draft.request_ai_draft(client, payload, model=HEALTH_CHECK_AI_DRAFT_MODEL)
-    print(f"✅ 健檢 AI 擬稿完成 model={HEALTH_CHECK_AI_DRAFT_MODEL}")
-    return {**fields, "model": HEALTH_CHECK_AI_DRAFT_MODEL, "persistence": "not_saved"}
+    used_model = client.effective_model(HEALTH_CHECK_AI_DRAFT_MODEL) if hasattr(client, "effective_model") else HEALTH_CHECK_AI_DRAFT_MODEL
+    print(f"✅ 健檢 AI 擬稿完成 model={used_model}")
+    return {**fields, "model": used_model, "persistence": "not_saved"}
 
 
 def get_dietitian_health_check_image(case_id: str, log_id: str):

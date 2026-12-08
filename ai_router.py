@@ -128,6 +128,12 @@ class AIRouter:
     def uses_gemini(self) -> bool:
         return self.settings.provider == "gemini" and self.gemini is not None
 
+    def effective_model(self, requested: str, messages: Any = None) -> str:
+        """實際會用的模型名稱（給 log 和畫面顯示用；Gemini 失敗退回時以 log 的警告為準）。"""
+        if self.uses_gemini:
+            return self.settings.gemini_model_for(requested, messages)
+        return self.settings.openai_model_map.get(str(requested), str(requested))
+
     def _gemini_kwargs(self, kwargs: dict) -> dict:
         adapted = dict(kwargs)
         adapted["model"] = self.settings.gemini_model_for(kwargs.get("model"), kwargs.get("messages"))
