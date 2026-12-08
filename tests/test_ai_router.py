@@ -59,7 +59,7 @@ def test_gemini_kwargs_are_adapted():
                                    response_format={"type": "json_object"}, timeout=30)
     sent = gemini.calls[0]
     assert sent["model"] == ai_router.GEMINI_DEFAULT_MODEL
-    assert sent["max_tokens"] == 2048 and sent["reasoning_effort"] == "minimal"
+    assert sent["max_tokens"] == 2048 and sent["reasoning_effort"] == "low"
     assert sent["response_format"] == {"type": "json_object"} and sent["timeout"] == 30
     image_part = sent["messages"][0]["content"][1]
     assert image_part["image_url"] == {"url": "data:image/jpeg;base64,xx"}

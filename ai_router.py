@@ -10,7 +10,7 @@
 - GEMINI_MODEL_VISION：取代 gpt-4o 的照片估熱量
 - GEMINI_MODEL_SMART：取代 gpt-4o 的純文字工作（三日飲食分析 AI 擬稿）
   三個預設都是 GEMINI_DEFAULT_MODEL（gemini-flash-latest：Google 維護的「最新 Flash」別名）。
-- GEMINI_REASONING_EFFORT：預設 minimal（思考越少越便宜、越快；填 none 代表不送這個參數）
+- GEMINI_REASONING_EFFORT：預設 low（Gemini 3.8 Flash 不支援 minimal）（思考越少越便宜、越快；填 none 代表不送這個參數）
 - AI_FALLBACK_TO_OPENAI：預設 true；Gemini 出錯時改用 OpenAI 原本的模型再試一次。
 - OPENAI_MODEL_MAP：選填，例如 "gpt-4o=gpt-5.4,gpt-4o-mini=gpt-5.4-mini"，
   OpenAI 舊模型下架後，備援改送新模型名稱。
@@ -85,7 +85,7 @@ class AIRouterSettings:
         self.fast = _env(environ, "GEMINI_MODEL_FAST", default)
         self.vision = _env(environ, "GEMINI_MODEL_VISION", default)
         self.smart = _env(environ, "GEMINI_MODEL_SMART", default)
-        self.reasoning_effort = _env(environ, "GEMINI_REASONING_EFFORT", "minimal").lower()
+        self.reasoning_effort = _env(environ, "GEMINI_REASONING_EFFORT", "low").lower()
         self.fallback = _env(environ, "AI_FALLBACK_TO_OPENAI", "true").lower() not in ("0", "false", "no", "off")
         self.openai_model_map = parse_model_map(_env(environ, "OPENAI_MODEL_MAP"))
 
@@ -220,7 +220,10 @@ def probe_gemini(router: AIRouter, log=print) -> None:
         "基本": {},
         "max_tokens": {"max_tokens": 2048},
         f"思考={router.settings.reasoning_effort}": {"reasoning_effort": router.settings.reasoning_effort},
-        "思考=low": {"reasoning_effort": "low"},
+        "json_schema": {"response_format": {"type": "json_schema", "json_schema": {
+            "name": "probe", "strict": True, "schema": {
+                "type": "object", "properties": {"ok": {"type": "boolean"}},
+                "required": ["ok"], "additionalProperties": False}}}},
         "json": {"response_format": {"type": "json_object"},
                  "messages": [{"role": "user", "content": '回 JSON：{"ok": true}'}]},
     }
