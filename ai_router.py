@@ -72,6 +72,12 @@ def _strip_image_detail(messages: Any) -> Any:
     return cleaned
 
 
+def _error_detail(exc: Exception) -> str:
+    body = getattr(exc, "body", None)
+    text = f"{exc} {body}" if body else str(exc)
+    return text.replace("\n", " ")[:400]
+
+
 class AIRouterSettings:
     def __init__(self, environ: Mapping[str, str] = os.environ):
         self.provider = _env(environ, "AI_PROVIDER", "openai").lower()
@@ -149,7 +155,7 @@ class AIRouter:
         except Exception as exc:
             with self._lock:
                 self.stats["gemini_error"] += 1
-            detail = str(exc).replace("\n", " ")[:240]
+            detail = _error_detail(exc)
             if not (self.settings.fallback and self.openai is not None):
                 self.log(f"❌ Gemini 呼叫失敗 model={gemini_kwargs['model']} {type(exc).__name__}: {detail}")
                 raise
@@ -201,4 +207,28 @@ def log_available_gemini_models(router: AIRouter, log=print) -> None:
         except Exception as exc:
             log(f"⚠️ 讀不到 Gemini 模型清單：{type(exc).__name__}: {str(exc)[:200]}")
 
+        probe_gemini(router, log)
+
     threading.Thread(target=run, name="gemini-model-list", daemon=True).start()
+
+
+def probe_gemini(router: AIRouter, log=print) -> None:
+    """啟動時用幾個極短的請求確認 Gemini 吃哪些參數（每次部署約 5 個小請求，幾乎不花錢）。"""
+    model = router.settings.fast
+    msg = [{"role": "user", "content": "回答一個字：好"}]
+    variants = {
+        "基本": {},
+        "max_tokens": {"max_tokens": 2048},
+        f"思考={router.settings.reasoning_effort}": {"reasoning_effort": router.settings.reasoning_effort},
+        "思考=low": {"reasoning_effort": "low"},
+        "json": {"response_format": {"type": "json_object"},
+                 "messages": [{"role": "user", "content": '回 JSON：{"ok": true}'}]},
+    }
+    for name, extra in variants.items():
+        kwargs = {"model": model, "messages": msg, **extra}
+        try:
+            resp = router.gemini.chat.completions.create(**kwargs)
+            text = str(resp.choices[0].message.content or "")[:40].replace("\n", " ")
+            log(f"🧪 Gemini 測試 {name}：OK {text}")
+        except Exception as exc:
+            log(f"🧪 Gemini 測試 {name}：失敗 {type(exc).__name__}: {_error_detail(exc)}")
