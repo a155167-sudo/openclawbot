@@ -125,3 +125,34 @@ def test_upcoming_reads_sheet_without_writing(srv, monkeypatch):
     assert [m["slot"] for m in days[0]["meals"]] == ["晚餐"]  # 今天午餐已吃，不再列
     lunch = days[1]["meals"][0]
     assert lunch["kcal"] == 480 and lunch["carbs_g"] == 55  # 分頁沒寫熱量就用菜單
+
+
+def test_prompt_and_page_show_json_url():
+    url = "https://example.com/me/TOKEN"
+    page = mml.render_page(mml.build_payload(DATA), page_url=url)
+    assert f"{url}.json" in mml.muse_prompt(url)
+    assert f'href="{url}.json"' in page  # 看得到、點得到，不只藏在原始碼
+
+
+def test_subscription_log_gets_carbs_fat_from_menu(srv, monkeypatch):
+    from datetime import date
+    row = tuple([None] * 26)
+    monkeypatch.setattr(srv, "_daily_food_rows", lambda conn, uid, d: [row] if d == "2026-12-09" else [])
+    monkeypatch.setattr(srv, "_ledger_item_from_row", lambda conn, r: {
+        "product_name": "鷹嘴豆低碳", "consumed_at": "2026-12-09T04:10:00", "meal_slot": "午餐",
+        "nutrition": {"calories_kcal": 367, "protein_g": 24.3}, "subscription_meal_id": "d1:午餐",
+        "is_nutrition_countable": True, "is_meal_photo_origin": False})
+    monkeypatch.setattr(srv, "MAIN_DISHES", [{"name": "鷹嘴豆低碳", "cal": 367, "pro": 24.3, "carbs": 30, "fat": 14}])
+    with closing(sqlite3.connect(srv.DB_PATH)) as conn:
+        days = srv._my_menu_recent(conn, "Uaaa", date(2026, 12, 10))
+    item = next(d for d in days if d["date"] == "2026-12-09")["items"][0]
+    assert item["carbs_g"] == 30 and item["fat_g"] == 14 and item["time"] == "12:10" and item["is_subscription"]
+
+
+def test_access_log_hides_token():
+    import logging
+    import server
+    record = logging.LogRecord("uvicorn.access", logging.INFO, "", 0, '%s - "%s %s HTTP/%s" %d',
+                               ("1.2.3.4", "GET", "/me/SECRETtoken_-1", "1.1", 200), None)
+    server._RedactMyMenuToken().filter(record)
+    assert "SECRET" not in record.getMessage() and "/me/***" in record.getMessage()

@@ -145,7 +145,8 @@ def _table(items: list[dict], *, label_key: str, show_time: bool) -> str:
 def muse_prompt(url: str) -> str:
     return (
         f"這是我在一日樂食的包月菜單和飲食紀錄：{url}\n"
-        "請讀取這個連結（頁面下方有給 AI 讀的 JSON），然後：\n"
+        f"（同樣的資料也有 JSON 格式：{url}.json）\n"
+        "請讀取這個連結，然後：\n"
         "1. 把「最近 7 天的飲食紀錄」記進我的飲食日記，每餐記熱量、蛋白質、碳水、脂肪。\n"
         "2. 記住「接下來的包月菜單」。之後我說「今天包月午餐／晚餐吃了」，就照連結上那天的餐點記錄。\n"
         "3. 我在外面吃的東西會直接告訴你或拍照給你，請幫我估算後一起記。\n"
@@ -186,6 +187,7 @@ def render_page(payload: dict, *, page_url: str) -> str:
   <p class="prompt" id="prompt">{html.escape(prompt)}</p>
   <button type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('prompt').innerText).then(()=>this.textContent='已複製')">複製</button>
 </div>
+<p class="sub" style="color:#6B6258">給 AI 讀的資料格式：<a href="{html.escape(page_url, quote=True)}.json" rel="nofollow">{html.escape(page_url)}.json</a></p>
 <h2>接下來的包月菜單</h2>
 {up_html}
 <h2>最近 7 天的飲食紀錄</h2>
