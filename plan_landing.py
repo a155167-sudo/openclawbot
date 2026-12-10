@@ -1,6 +1,7 @@
 """包月介紹頁（deliexpress-ai.com / /plan）。
 
-一頁式介紹，所有報名動作都導回 LINE（估價、填表、付款都在 LINE 完成）。
+一頁式介紹，報名動作導回 LINE（估價、填表、付款都在 LINE 完成）；沒有 LINE 的人可先到 /plan/reserve
+網頁預約（web_reservation.py）。頁面附 JSON-LD 與 /llms.txt，讓 AI 助理讀得到價格與訂購方式。
 首批剩餘名額在每次請求時從 SQLite 讀，不快取客人資料；/api/first-batch/seats 只回數字。
 頁面上的 LINE 畫面是示意，用字對齊 dashboard_flex.py（今日總覽）與
 dietitian_health_check_delivery.py（健檢報告欄位）；那邊改字時這裡要跟著改。
@@ -8,18 +9,21 @@ dietitian_health_check_delivery.py（健檢報告欄位）；那邊改字時這�
 from __future__ import annotations
 
 import html
+import json
 import os
 import re
 import sqlite3
 from contextlib import closing
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
 from fastapi import HTTPException
-from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 import first_batch_trial
 
+TAIPEI = timezone(timedelta(hours=8))
 LINE_OA_ID = "@a25080337"
 LINE_START_TEXT = "包月方案"
 ASSET_DIR = Path(__file__).with_name("static") / "plan"
@@ -111,6 +115,8 @@ section { padding-block: 64px; }
 .lead { margin-top: 10px; max-width: 34em; }
 .tag { display: inline-block; font-size: 12px; font-weight: 700; color: var(--char); background: var(--butter);
   border: 1.5px solid var(--char); border-radius: 6px; padding: 0 6px; line-height: 1.6; }
+
+.notice { background: var(--char); color: #fff; text-align: center; font-weight: 700; padding: 8px 16px; font-size: 15px; }
 
 /* hero */
 .hero { background: var(--yolk); padding-top: 28px; overflow: hidden; }
@@ -427,6 +433,124 @@ GUIDE_GROUPS = (
 )
 
 
+FAQ_ITEMS = (
+    ("什麼時候開始？", "每期四週，從下週一開始。週日晚上 8 點以後報名，會排到再下一個週一。"),
+    ("什麼時候要付款？", "開始前的週日晚上 8 點以前完成匯款。首批名額逾時沒付款，會釋出給下一位。"),
+    ("某一餐沒吃怎麼辦？", "在今日總覽點「沒吃」就好，當天晚上 11:59 前都能改。"),
+    ("三日飲食分析要另外付錢嗎？", "不用。第一次訂包月就送一次，AI 整理你的三天紀錄，店家看過後傳到你的 LINE。"),
+    ("我有不吃的食物", "填包月資料時寫上，排餐會避開。"),
+    ("可以固定吃某幾樣嗎？", "可以。填包月資料時勾想固定吃的餐點（肉類 × 餐盒）：勾兩樣以上會輪流排；只勾一樣，每天午餐固定這道、晚餐照你的偏好搭配。不勾就由系統幫你配。"),
+    ("首批 9 折怎麼算？", "只打餐費，運費不折；適用第一期，續約恢復一般價格。限第一次訂包月的朋友。"),
+    ("沒有 LINE 可以訂嗎？", "可以先在網頁預約（/plan/reserve）留下稱呼、手機、天數和取餐方式，拿到預約碼後我們會聯絡你。之後的包月表單、付款通知和每天的餐點提醒都在 LINE，建議還是加 LINE。"),
+)
+
+# 店面營業時間（與門口菜單看板一致）
+OPENING_HOURS_TEXT = "週一至週六 11:30–14:30、17:00–20:00，週日公休"
+OPENING_HOURS_SCHEMA = [
+    {"@type": "OpeningHoursSpecification",
+     "dayOfWeek": ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday"],
+     "opens": opens, "closes": closes}
+    for opens, closes in (("11:30", "14:30"), ("17:00", "20:00"))
+]
+# 重新開幕公告：顯示到這天（含）為止
+REOPEN_NOTICE = "店面 12 月下旬裝潢，1/4 全新開幕"
+REOPEN_NOTICE_UNTIL = "2027-01-10"
+
+
+def _faq_html() -> str:
+    return "\n      ".join(
+        f'<details class="q"><summary>{html.escape(q)}</summary><p>{html.escape(a)}</p></details>'
+        for q, a in FAQ_ITEMS
+    )
+
+
+def structured_data(*, meal_low: int, meal_high: int, period_weeks: int, store_address: str,
+                    base_url: str = "https://deliexpress-ai.com") -> str:
+    """給搜尋引擎和 AI 助理讀的 JSON-LD（店家、包月方案價格、常見問題）。"""
+    offers = []
+    for days in (2, 3, 5):
+        meals = days * 2 * period_weeks
+        offers.append({
+            "@type": "AggregateOffer",
+            "name": f"包月便當：每週 {days} 天（四週 {meals} 餐，午晚餐）",
+            "priceCurrency": "TWD",
+            "lowPrice": meals * meal_low,
+            "highPrice": meals * meal_high,
+            "offerCount": 1,
+            "url": f"{base_url}/plan/reserve",
+            "description": "價格依菜色不同；外送運費另計（3 公里內 $30–$60／趟），自取免運。",
+        })
+    data = [
+        {
+            "@context": "https://schema.org",
+            "@type": "Restaurant",
+            "name": "一日樂食 Deli Express 南京店",
+            "alternateName": ["一日樂食", "Deli Express"],
+            "url": base_url,
+            "servesCuisine": ["健康便當", "輕食"],
+            "priceRange": f"NT${meal_low}–{meal_high}／餐",
+            "address": {"@type": "PostalAddress", "streetAddress": store_address,
+                        "addressLocality": "台北市", "addressRegion": "松山區", "addressCountry": "TW"},
+            "openingHoursSpecification": OPENING_HOURS_SCHEMA,
+            "acceptsReservations": True,
+            "makesOffer": offers,
+        },
+        {
+            "@context": "https://schema.org",
+            "@type": "FAQPage",
+            "mainEntity": [
+                {"@type": "Question", "name": q, "acceptedAnswer": {"@type": "Answer", "text": a}}
+                for q, a in FAQ_ITEMS
+            ],
+        },
+    ]
+    text = json.dumps(data, ensure_ascii=False)
+    return '<script type="application/ld+json">' + text.replace("</", "<\\/") + "</script>"
+
+
+def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address: str, fee_tiers,
+             base_url: str = "https://deliexpress-ai.com") -> str:
+    """純文字摘要，給替客人操作的 AI 助理（/llms.txt）。"""
+    plans = "\n".join(
+        f"- 每週 {d} 天：四週 {d * 2 * period_weeks} 餐，餐費 NT${d * 2 * period_weeks * meal_low:,}–"
+        f"{d * 2 * period_weeks * meal_high:,}" for d in (2, 3, 5)
+    )
+    prev, fees = 0, []
+    for max_m, fee, _zone in fee_tiers:
+        fees.append(f"{prev / 1000:g}–{max_m / 1000:g} 公里 NT${fee}" if prev else f"1 公里內 NT${fee}")
+        prev = max_m
+    faq = "\n".join(f"- {q} {a}" for q, a in FAQ_ITEMS)
+    return f"""# 一日樂食 Deli Express 南京店｜包月健康便當
+
+> 台北松山區的健康便當店。包月方案依客人目標排好四週的午餐和晚餐，每餐標好熱量與蛋白質；客人在 LINE 拍照就能估外食熱量。
+
+地址：{store_address}
+營業時間：{OPENING_HOURS_TEXT}
+公告：{REOPEN_NOTICE}
+
+## 包月價格
+一餐 NT${meal_low}–{meal_high}（依菜色）。每期 {period_weeks} 週，午晚兩餐一起送。
+{plans}
+外送運費（每趟）：{"、".join(fees)}；晚鳥外送（13:00–14:00）運費半價；超過 {fee_tiers[-1][0] / 1000:g} 公里不外送；週六不外送；到店自取免運。
+
+## 怎麼訂
+1. 網頁預約（不需要 LINE，適合 AI 助理代填）：{base_url}/plan/reserve
+   欄位：稱呼、手機、每週天數（2／3／5）、取餐方式（一般外送／晚鳥外送／到店自取）、外送地址、不吃的食物、備註、同意聯絡。送出後拿到 6 碼預約碼，現在不用付款。
+2. 拿到預約碼後，客人本人加 LINE（@a25080337）傳「預約碼 XXXXXX」，填包月表單；店家確認金額與開始日後，客人自行匯款開通。
+3. 也可以直接在 LINE 傳「包月方案」估價。
+付款方式目前只有匯款，網頁與 AI 助理都無法代付。
+
+## 常見問題
+{faq}
+"""
+
+
+def reopen_notice_html(today: str) -> str:
+    if today > REOPEN_NOTICE_UNTIL:
+        return ""
+    return f'<div class="notice" role="note">{html.escape(REOPEN_NOTICE)}</div>'
+
+
 def _guide_groups() -> str:
     out = []
     for title, items in GUIDE_GROUPS:
@@ -440,10 +564,11 @@ def _guide_groups() -> str:
 
 
 def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, period_weeks: int,
-                store_address: str) -> str:
+                store_address: str, today: str = "") -> str:
     start = html.escape(line_start_url(), quote=True)
     friend = html.escape(line_add_friend_url(), quote=True)
     first_batch_open = bool(status.get("enabled") and status.get("left", 0) > 0)
+    faq_html = _faq_html()
 
     price_rows = ""
     for days in (2, 3, 5):
@@ -506,9 +631,11 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Bebas+Neue&family=Noto+Sans+TC:wght@400;500;700;900&display=swap" rel="stylesheet">
 <style>{CSS}</style>
+{structured_data(meal_low=meal_low, meal_high=meal_high, period_weeks=period_weeks, store_address=store_address)}
 {line_tag_snippet()}
 </head>
 <body>
+{reopen_notice_html(today)}
 <header class="hero">
   <div class="wrap">
     <div class="brand">一日樂食 <small>Deli Express</small></div>
@@ -519,6 +646,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
         {_seat_block(status)}
         <a class="cta" href="{start}"><span class="line-badge">LINE</span>用 LINE 估價</a>
         <p class="cta-hint">會打開 LINE 並帶入「包月方案」，按送出就能開始估價。</p>
+        <p class="cta-hint">沒有 LINE？<a href="/plan/reserve">在網頁預約</a></p>
       </div>
       <div class="plate"><img src="/plan/assets/salmon.jpg" alt="鮭魚便當：烤鮭魚、五穀飯、滷蛋和蔬菜" width="1200" height="935"></div>
     </div>
@@ -602,7 +730,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
         <tbody>{price_rows}</tbody>
       </table>
       {first_batch_note}
-      <p class="note">實際金額以 LINE 估價為準，外送另計運費。</p>
+      <p class="note">實際金額以 LINE 估價為準，外送另計運費。<a href="/plan/reserve">先在網頁預約</a></p>
     </div>
   </div>
 </section>
@@ -630,13 +758,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
   <div class="wrap two">
     <h2>常見問題</h2>
     <div class="faq-list">
-      <details class="q"><summary>什麼時候開始？</summary><p>每期四週，從下週一開始。週日晚上 8 點以後報名，會排到再下一個週一。</p></details>
-      <details class="q"><summary>什麼時候要付款？</summary><p>開始前的週日晚上 8 點以前完成匯款。首批名額逾時沒付款，會釋出給下一位。</p></details>
-      <details class="q"><summary>某一餐沒吃怎麼辦？</summary><p>在今日總覽點「沒吃」就好，當天晚上 11:59 前都能改。</p></details>
-      <details class="q"><summary>三日飲食分析要另外付錢嗎？</summary><p>不用。第一次訂包月就送一次，AI 整理你的三天紀錄，店家看過後傳到你的 LINE。</p></details>
-      <details class="q"><summary>我有不吃的食物</summary><p>填包月資料時寫上，排餐會避開。</p></details>
-      <details class="q"><summary>可以固定吃某幾樣嗎？</summary><p>可以。填包月資料時勾想固定吃的餐點（肉類 × 餐盒）：勾兩樣以上會輪流排；只勾一樣，每天午餐固定這道、晚餐照你的偏好搭配。不勾就由系統幫你配。</p></details>
-      <details class="q"><summary>首批 9 折怎麼算？</summary><p>只打餐費，運費不折；適用第一期，續約恢復一般價格。限第一次訂包月的朋友。</p></details>
+      {faq_html}
     </div>
   </div>
 </section>
@@ -656,7 +778,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
     <h2>先估個價，不用馬上決定</h2>
     <p>在 LINE 選好天數和取餐方式，30 秒就知道這一期多少錢。</p>
     <a class="cta" href="{start}"><span class="line-badge">LINE</span>用 LINE 估價</a>
-    <p class="cta-hint">還沒加好友？<a href="{friend}">先加一日樂食 LINE</a></p>
+    <p class="cta-hint">還沒加好友？<a href="{friend}">先加一日樂食 LINE</a>・沒有 LINE？<a href="/plan/reserve">在網頁預約</a></p>
   </div>
 </section>
 </main>
@@ -665,6 +787,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
   <div class="wrap">
     <p>一日樂食 Deli Express</p>
     <p>{html.escape(store_address)}</p>
+    <p>{OPENING_HOURS_TEXT}</p>
   </div>
 </footer>
 </body>
@@ -674,9 +797,21 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
 def register_plan_landing_routes(app, *, db_path_getter, page_context):
     """db_path_getter 回傳目前 DB 路徑；page_context 回傳價格與運費設定。"""
 
+    def _today() -> str:
+        return datetime.now(TAIPEI).strftime("%Y-%m-%d")
+
     def _page():
-        body = render_page(status=seat_status(db_path_getter()), **page_context())
+        body = render_page(status=seat_status(db_path_getter()), today=_today(), **page_context())
         return HTMLResponse(body, headers={"Cache-Control": "no-cache"})
+
+    @app.get("/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
+    def plan_llms_txt():
+        ctx = page_context()
+        return PlainTextResponse(
+            llms_txt(meal_low=ctx["meal_low"], meal_high=ctx["meal_high"], period_weeks=ctx["period_weeks"],
+                     store_address=ctx["store_address"], fee_tiers=ctx["fee_tiers"]),
+            headers={"Cache-Control": "public, max-age=3600"},
+        )
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
     def plan_root():
