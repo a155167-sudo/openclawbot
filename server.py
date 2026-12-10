@@ -3709,6 +3709,45 @@ def _notify_admin_text(text: str) -> None:
     line_bot_api.push_message(get_admin_notify_uid(), TextSendMessage(text=text))
 
 
+def _run_web_reservation_order(reservation: dict, payload: dict) -> None:
+    """網頁預約綁定 LINE 後：記下一般外送／晚鳥，再交給包月表單同一支程式建立待確認訂單。"""
+    code, uid = reservation["code"], payload[web_reservation.UID_FORM_TITLE]
+    try:
+        answers = json.loads(reservation.get("answers_json") or "{}")
+        if answers.get("pickup") in web_reservation.DELIVERY_PICKUPS:
+            remember_subscription_delivery_choice(uid, {
+                "pickup_method": "外送", "address": answers.get("address") or "", "delivery_fee": 0,
+                "delivery_type": DELIVERY_TYPE_LATE_BIRD if answers.get("pickup") == "晚鳥外送" else DELIVERY_TYPE_REGULAR,
+            })
+        result = process_subscription_form_payload(payload)
+        status = str(result.get("status") or "")
+        web_reservation.record_result(DB_PATH, code, status=status or "processed",
+                                      order_id=result.get("order_id"), result=str(result.get("reason") or ""))
+        print(f"✅ web_reservation code={code} status={status} order_id={result.get('order_id')}")
+    except HTTPException as exc:
+        detail = str(exc.detail)
+        web_reservation.record_result(DB_PATH, code, status="failed", result=detail)
+        print(f"⚠️ web_reservation code={code} status=failed detail={detail}")
+        try:
+            line_bot_api.push_message(uid, TextSendMessage(
+                text=f"這筆網頁預約（{code}）的資料有地方要確認：{detail}\n請傳「找客服」，我們幫你處理。"))
+            _notify_admin_text(f"⚠️ 網頁預約 {code} 建單失敗：{detail}\nUID：{uid}")
+        except Exception:
+            pass
+    except Exception as exc:
+        web_reservation.record_result(DB_PATH, code, status="failed", result=type(exc).__name__)
+        print(f"⚠️ web_reservation code={code} status=error type={type(exc).__name__}")
+        try:
+            _notify_admin_text(f"⚠️ 網頁預約 {code} 建單發生錯誤，請手動處理。UID：{uid}")
+        except Exception:
+            pass
+
+
+def start_web_reservation_order(reservation: dict, payload: dict) -> None:
+    threading.Thread(target=_run_web_reservation_order, args=(reservation, payload),
+                     name=f"web-reservation-{reservation['code']}", daemon=True).start()
+
+
 web_reservation.register_routes(
     app,
     db_path_getter=lambda: DB_PATH,
@@ -5340,6 +5379,15 @@ async def receive_form_data(request: Request, background_tasks: BackgroundTasks)
     require_webhook_secret(request, FORM_WEBHOOK_SECRET, "FORM_WEBHOOK_SECRET")
     try:
         data = await request.json()
+    except Exception as e:
+        print("⚠️ form_callback status=error reason=bad_json")
+        raise HTTPException(status_code=500, detail="包月表單處理失敗") from e
+    return process_subscription_form_payload(data)
+
+
+def process_subscription_form_payload(data: dict) -> dict:
+    """包月表單（Google Form 或網頁預約）的共用處理：驗證、算價、排餐、建立待確認訂單並通知。"""
+    try:
         print("ℹ️ form_callback status=received")
         
         def get_val(
@@ -24512,6 +24560,7 @@ def handle_message(event):
                 raw_message, user_id, db_path=DB_PATH,
                 now=tw_now().strftime("%Y-%m-%d %H:%M:%S"),
                 form_link_for=get_subscription_form_link, notify_admin=_notify_admin_text,
+                start_order=start_web_reservation_order,
             )
             if reply:
                 line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
