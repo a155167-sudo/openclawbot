@@ -39,7 +39,7 @@ from openai import OpenAI
 from ai_router import build_ai_client, log_available_gemini_models
 from apscheduler.schedulers.background import BackgroundScheduler
 from contextlib import asynccontextmanager, closing
-from fastapi.responses import FileResponse, HTMLResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from pydantic import BaseModel
 from app_config import load_settings
 import first_batch_trial
@@ -3707,6 +3707,165 @@ import web_reservation
 
 def _notify_admin_text(text: str) -> None:
     line_bot_api.push_message(get_admin_notify_uid(), TextSendMessage(text=text))
+
+
+import my_menu_link
+
+_MY_MENU_CACHE: dict[str, tuple[float, dict]] = {}
+_MY_MENU_CACHE_SECONDS = 300
+_WEEKDAY_ZH = "一二三四五六日"
+
+
+def _my_menu_label(day: date) -> str:
+    return f"{day.month}/{day.day}（{_WEEKDAY_ZH[day.weekday()]}）"
+
+
+def _my_menu_dish(name: str) -> dict:
+    return next((d for d in MAIN_DISHES if d.get("name") == name), {})
+
+
+def _my_menu_recent(conn, user_id: str, today: date) -> list[dict]:
+    """最近 7 天的 canonical 飲食紀錄（跟今日總覽同一套篩選），新的在前。"""
+    days = []
+    for offset in range(7):
+        day = today - timedelta(days=offset)
+        items = []
+        try:
+            rows = _daily_food_rows(conn, user_id, day.isoformat())
+        except sqlite3.Error:
+            rows = []
+        for row in rows:
+            item = _ledger_item_from_row(conn, row)
+            if not item.get("is_nutrition_countable", True):
+                continue
+            if item.get("is_meal_photo_origin"):
+                if item.get("nutrition_authority") not in {"approved_exchange", "user_confirmed_ai_nutrition_v2"}:
+                    continue
+            elif str(row[17] or "").strip():
+                continue
+            n = item.get("nutrition") or {}
+            when = ""
+            try:
+                when = (datetime.fromisoformat(str(item["consumed_at"]).replace("Z", "")) + timedelta(hours=8)).strftime("%H:%M")
+            except ValueError:
+                pass
+            items.append({
+                "time": when, "slot": item.get("meal_slot") or "", "name": item.get("product_name") or "",
+                "kcal": n.get("calories_kcal"), "protein_g": n.get("protein_g"),
+                "carbs_g": n.get("carbohydrate_g"), "fat_g": n.get("fat_g"),
+                "is_subscription": bool(item.get("subscription_meal_id")),
+            })
+        days.append({"date": day.isoformat(), "label": _my_menu_label(day), "items": items})
+    return days
+
+
+def _my_menu_upcoming(conn, user_id: str, sheet_name: str, today: date) -> list[dict]:
+    """個人分頁上今天（還沒吃的）與之後的包月排餐；只讀，不會建立或修改分頁。"""
+    if not (gc and sheet_name):
+        return []
+    try:
+        rows = get_user_sheet_rows(gc.open_by_key(SPREADSHEET_ID).worksheet(sheet_name))
+    except Exception as exc:
+        print(f"⚠️ 我的菜單讀取個人分頁失敗: {type(exc).__name__}")
+        return []
+    done_today = set()
+    swapped_dates = set()
+    try:
+        conn.execute(_PLANNED_MEAL_SKIPS_DDL)
+        conn.execute(_PLANNED_MEAL_SWAPS_DDL)
+        done_today |= {r[0] for r in conn.execute(
+            "SELECT meal_slot FROM planned_meal_checks WHERE user_id=? AND meal_date=?", (user_id, today.isoformat()))}
+        done_today |= {r[0] for r in conn.execute(
+            "SELECT meal_slot FROM planned_meal_skips WHERE user_id=? AND meal_date=?", (user_id, today.isoformat()))}
+        swapped_dates = {r[0] for r in conn.execute(
+            "SELECT meal_date FROM planned_meal_swaps WHERE user_id=? AND meal_date>=?", (user_id, today.isoformat()))}
+    except sqlite3.Error:
+        pass
+    days = []
+    for row in rows:
+        match = re.search(r"(\d{4})[/-](\d{1,2})[/-](\d{1,2})",
+                          _pick_first(row, ["日期", "取餐日期", "實際日期", "Date"], ""))
+        if not match:
+            continue
+        try:
+            day = date(int(match.group(1)), int(match.group(2)), int(match.group(3)))
+        except ValueError:
+            continue
+        if day < today:
+            continue
+        slots = [
+            ("午餐", _pick_first(row, ["午餐", "午餐安排", "Lunch_Item"], ""), _pick_first(row, ["午餐熱量"], ""),
+             _pick_first(row, ["午餐蛋白"], "")),
+            ("晚餐", _pick_first(row, ["晚餐", "晚餐安排", "Dinner_Item"], ""), _pick_first(row, ["晚餐熱量"], ""),
+             _pick_first(row, ["晚餐蛋白"], "")),
+        ]
+        if day.isoformat() in swapped_dates:
+            slots = [("午餐",) + slots[1][1:], ("晚餐",) + slots[0][1:]]
+        meals = []
+        for slot, name, kcal_raw, pro_raw in slots:
+            if not name or name in ("尚未安排", "無") or (day == today and slot in done_today):
+                continue
+            dish = _my_menu_dish(name)
+            def _n(raw, key):
+                try:
+                    return float(str(raw).replace(",", "").replace("kcal", "").replace("g", "").strip())
+                except ValueError:
+                    return dish.get(key)
+            meals.append({"slot": slot, "name": name, "kcal": _n(kcal_raw, "cal"), "protein_g": _n(pro_raw, "pro"),
+                          "carbs_g": dish.get("carbs"), "fat_g": dish.get("fat")})
+        if meals:
+            days.append({"date": day.isoformat(), "label": _my_menu_label(day), "meals": meals})
+    days.sort(key=lambda d: d["date"])
+    return days[:28]
+
+
+def collect_my_menu_data(user_id: str) -> dict:
+    cached = _MY_MENU_CACHE.get(user_id)
+    if cached and time.time() - cached[0] < _MY_MENU_CACHE_SECONDS:
+        return cached[1]
+    today = tw_today()
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        hp = conn.execute("SELECT name, sheet_name FROM health_profile WHERE user_id=?", (user_id,)).fetchone()
+        name, sheet_name = (hp[0] or "", hp[1] or "") if hp else ("", "")
+        data = {
+            "name": name,
+            "generated_at": tw_now().strftime("%Y-%m-%d %H:%M"),
+            "recent": _my_menu_recent(conn, user_id, today),
+            "upcoming": _my_menu_upcoming(conn, user_id, sheet_name, today),
+        }
+    _MY_MENU_CACHE[user_id] = (time.time(), data)
+    return data
+
+
+def _my_menu_user(token: str) -> str:
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        uid = my_menu_link.lookup_user(conn, token)
+    if not uid:
+        raise HTTPException(status_code=404)
+    return uid
+
+
+_MY_MENU_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"}
+
+
+@app.get("/me/{token}.json", include_in_schema=False)
+def my_menu_json(token: str):
+    payload = my_menu_link.build_payload(collect_my_menu_data(_my_menu_user(token)))
+    return JSONResponse(payload, headers=_MY_MENU_HEADERS)
+
+
+@app.get("/me/{token}", response_class=HTMLResponse, include_in_schema=False)
+def my_menu_page(token: str):
+    payload = my_menu_link.build_payload(collect_my_menu_data(_my_menu_user(token)))
+    page_url = f"{PUBLIC_BASE_URL.rstrip('/')}/me/{token}"
+    return HTMLResponse(my_menu_link.render_page(payload, page_url=page_url), headers=_MY_MENU_HEADERS)
+
+
+def issue_my_menu_link(user_id: str) -> str:
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        token = my_menu_link.issue_token(conn, user_id, now=tw_now().strftime("%Y-%m-%d %H:%M:%S"))
+    _MY_MENU_CACHE.pop(user_id, None)
+    return f"{PUBLIC_BASE_URL.rstrip('/')}/me/{token}"
 
 
 def _run_web_reservation_order(reservation: dict, payload: dict) -> None:
@@ -24564,6 +24723,13 @@ def handle_message(event):
             )
             if reply:
                 line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
+            return
+        if raw_message in my_menu_link.COMMANDS:
+            if has_vip:
+                reply_text = my_menu_link.link_reply(issue_my_menu_link(user_id))
+            else:
+                reply_text = "「我的菜單連結」是包月客人專用，開通包月後就能使用喔。"
+            line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply_text))
             return
         if raw_message == "找客服":
             line_bot_api.reply_message(event.reply_token, TextSendMessage(
