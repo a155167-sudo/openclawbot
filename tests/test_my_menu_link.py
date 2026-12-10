@@ -102,7 +102,7 @@ def test_upcoming_reads_sheet_without_writing(srv, monkeypatch):
     rows = [
         {"日期": "2026/12/10", "午餐": "雞肉便當", "晚餐": "豬肉低碳", "午餐熱量": "500", "午餐蛋白": "40"},
         {"日期": "2026/12/11", "午餐": "雞肉便當", "晚餐": "豬肉低碳", "午餐熱量": "500", "午餐蛋白": "40"},
-        {"日期": "2026/12/12", "午餐": "雞肉便當", "晚餐": "豬肉低碳"},
+        {"日期": "2026/12/12", "午餐安排": "雞肉便當 ($160)", "晚餐安排": "豬肉低碳 ($185)"},
     ]
 
     class Book:
@@ -124,7 +124,9 @@ def test_upcoming_reads_sheet_without_writing(srv, monkeypatch):
     assert [d["date"] for d in days] == ["2026-12-11", "2026-12-12"]
     assert [m["slot"] for m in days[0]["meals"]] == ["晚餐"]  # 今天午餐已吃，不再列
     lunch = days[1]["meals"][0]
+    assert lunch["name"] == "雞肉便當"  # 分頁上的價格不帶進來
     assert lunch["kcal"] == 480 and lunch["carbs_g"] == 55  # 分頁沒寫熱量就用菜單
+    assert days[1]["meals"][1]["fat_g"] == 20
 
 
 def test_prompt_and_page_show_json_url():

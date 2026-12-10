@@ -3721,7 +3721,13 @@ def _my_menu_label(day: date) -> str:
     return f"{day.month}/{day.day}（{_WEEKDAY_ZH[day.weekday()]}）"
 
 
+def _my_menu_clean_name(raw: str) -> str:
+    """個人分頁的餐名帶價格，例如「雞肉便當 ($160)」；去掉價格才對得到菜單。"""
+    return re.sub(r"\s*[（(]\s*\$?\s*\d+\s*[)）]\s*$", "", str(raw or "")).strip()
+
+
 def _my_menu_dish(name: str) -> dict:
+    name = _my_menu_clean_name(name)
     return next((d for d in MAIN_DISHES if d.get("name") == name), {})
 
 
@@ -3815,6 +3821,7 @@ def _my_menu_upcoming(conn, user_id: str, sheet_name: str, today: date) -> list[
         for slot, name, kcal_raw, pro_raw in slots:
             if not name or name in ("尚未安排", "無") or (day == today and slot in done_today):
                 continue
+            name = _my_menu_clean_name(name)
             dish = _my_menu_dish(name)
             def _n(raw, key):
                 try:
