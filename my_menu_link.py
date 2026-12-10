@@ -1,10 +1,10 @@
-"""包月客人的「我的菜單」私人連結（/me/{token}）。
+"""包月客人的「我的菜單」私人連結（/me/{token}），含每日目標與加點（menu_addon.py）。
 
 客人在 LINE 傳「我的菜單連結」拿到一個只有他知道的網址，可以交給自己的 AI 助理（例如 Meta Muse）
 讀取：接下來的包月排餐（每餐熱量、蛋白質、碳水、脂肪），以及最近 7 天在 LINE 記錄的飲食。
 頁面裡同時放一份給 AI 讀的 JSON（/me/{token}.json 也可以直接拿）。
 
-隱私：只放餐點與營養數字，不放身高體重、目標熱量、地址、電話。
+隱私：放餐點、營養數字與每日目標熱量／蛋白質（Jason 2026-12-11 同意）；不放身高體重、地址、電話。
 資料庫只存 token 的雜湊；重新索取會換新連結，舊連結立刻失效。
 """
 from __future__ import annotations
@@ -77,7 +77,18 @@ def _totals(items: list[dict]) -> dict:
     return out
 
 
-def build_payload(data: dict) -> dict:
+def _today_status(target: dict | None, recent: list[dict]) -> dict | None:
+    if not target or not recent:
+        return None
+    totals = recent[0]["totals"]
+    status = {"date": recent[0]["date"], "eaten": totals}
+    for key in ("kcal", "protein_g"):
+        goal, eaten = target.get(key), totals.get(key)
+        status[f"{key}_remaining"] = None if goal is None or eaten is None else round(goal - eaten, 1)
+    return status
+
+
+def build_payload(data: dict, *, page_url: str = "") -> dict:
     """data: {name, generated_at, upcoming:[{date, meals:[{slot,name,kcal,protein_g,carbs_g,fat_g}]}],
     recent:[{date, items:[{time,slot,name,kcal,protein_g,carbs_g,fat_g,is_subscription}]}]}"""
     recent = []
@@ -86,6 +97,8 @@ def build_payload(data: dict) -> dict:
     upcoming = []
     for day in data.get("upcoming", []):
         upcoming.append({**day, "totals": _totals(day.get("meals", []))})
+    target = data.get("target") or None
+    addon = data.get("addon") or {}
     return {
         "source": "一日樂食 Deli Express 南京店",
         "customer": data.get("name") or "",
@@ -93,8 +106,21 @@ def build_payload(data: dict) -> dict:
         "units": {"kcal": "大卡", "protein_g": "公克", "carbs_g": "公克", "fat_g": "公克"},
         "note": "upcoming＝之後的包月排餐（還沒吃）；recent＝已在一日樂食 LINE 記錄的飲食（包月餐吃了才會出現在這裡）。"
                 "包月餐的營養數字以一日樂食菜單為準。",
+        "daily_target": target,
+        "today": _today_status(target, recent),
         "upcoming_subscription_meals": upcoming,
         "recent_food_log": recent,
+        "addon": {
+            "how": "在有包月送餐的日子加點單品，跟當天便當一起送；費用下期續約一起算。"
+                   f"截止：送餐前一天 {addon.get('cutoff_hour', 21)}:00。"
+                   "下單：對 order_url 送出表單欄位 date（YYYY-MM-DD，必須在 dates 裡）、item（menu 裡的 item）、qty（1–3）。"
+                   "只有顧客本人同意後才能下單。",
+            "order_url": f"{page_url}/addon" if page_url else "",
+            "cutoff_hour": addon.get("cutoff_hour", 21),
+            "dates": addon.get("dates", []),
+            "menu": addon.get("menu", []),
+            "my_orders": addon.get("orders", []),
+        },
     }
 
 
@@ -118,6 +144,8 @@ tr.total td { font-weight:700; color:var(--char); border-bottom:0; }
 .empty { color:#6B6258; }
 .box { background:var(--butter); border-radius:14px; padding:14px 16px; margin-top:12px; }
 .prompt { white-space:pre-wrap; background:#fff; border:2px dashed #D9CFB8; border-radius:10px; padding:10px 12px; margin:8px 0 0; font-size:15px; }
+select { font:inherit; padding:8px; margin:4px 0; border-radius:8px; border:2px solid #CFC7B8; max-width:100%; }
+label { display:inline-block; margin:4px 0; }
 button { font:inherit; font-weight:700; background:var(--char); color:#fff; border:0; border-radius:999px; padding:8px 18px; margin-top:8px; min-height:44px; cursor:pointer; }
 """
 
@@ -142,6 +170,52 @@ def _table(items: list[dict], *, label_key: str, show_time: bool) -> str:
             f"<tbody>{''.join(rows)}</tbody></table>")
 
 
+def _target_html(payload: dict) -> str:
+    target = payload.get("daily_target") or {}
+    if not target or target.get("kcal") is None:
+        return ""
+    today = payload.get("today") or {}
+    line = f"每日目標：{_num(target.get('kcal'))} 大卡、蛋白質 {_num(target.get('protein_g'))} g"
+    if today:
+        eaten = today.get("eaten") or {}
+        line += (f"<br>今天已記錄：{_num(eaten.get('kcal'))} 大卡、蛋白質 {_num(eaten.get('protein_g'))} g"
+                 f"（還差 {_num(today.get('kcal_remaining'))} 大卡、{_num(today.get('protein_g_remaining'))} g）")
+    return f'<div class="box">{line}</div>'
+
+
+def _addon_html(addon: dict, page_url: str) -> str:
+    dates, menu = addon.get("dates") or [], addon.get("menu") or []
+    orders = addon.get("my_orders") or []
+    order_lines = "".join(
+        f"<li>#{o['id']} {html.escape(o['date'])} {html.escape(o['item'])} ×{o['qty']}（${o['amount']}）</li>" for o in orders
+    )
+    mine = f"<p>已加點：</p><ul>{order_lines}</ul>" if order_lines else ""
+    if not dates or not menu:
+        return mine + '<p class="empty">目前沒有可以加點的日子（只有包月送餐日、而且要在前一天晚上 9 點前）。</p>'
+    date_opts = "".join(f'<option value="{html.escape(d)}">{html.escape(d)}</option>' for d in dates)
+    item_opts = "".join(
+        f'<option value="{html.escape(m["item"])}">{html.escape(m["item"])}・${m["price"]}・'
+        f'{_num(m.get("kcal"))} 大卡・蛋白質 {_num(m.get("protein_g"))} g</option>' for m in menu
+    )
+    return f"""{mine}
+<form method="post" action="{html.escape(page_url, quote=True)}/addon" class="day">
+  <label>日期 <select name="date" required>{date_opts}</select></label><br>
+  <label>品項 <select name="item" required>{item_opts}</select></label><br>
+  <label>數量 <select name="qty"><option>1</option><option>2</option><option>3</option></select></label><br>
+  <button type="submit">送出加點</button>
+  <p class="sub" style="color:#6B6258">費用下期續約一起算；送餐前一天晚上 {addon.get('cutoff_hour', 21)}:00 截止，送出後 LINE 會收到確認，可以取消。</p>
+</form>"""
+
+
+def render_result(message: str, *, page_url: str, ok: bool) -> str:
+    color = "var(--green)" if ok else "#B42318"
+    return f"""<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1"><meta name="robots" content="noindex, nofollow">
+<meta name="referrer" content="no-referrer"><title>加點｜一日樂食</title><style>{ROW_CSS}</style></head>
+<body><main><div class="wrap"><p style="color:{color};font-weight:700;margin-top:28px;white-space:pre-line">{html.escape(message)}</p>
+<p><a href="{html.escape(page_url, quote=True)}">回到我的菜單</a></p></div></main></body></html>"""
+
+
 def muse_prompt(url: str) -> str:
     return (
         f"這是我在一日樂食的包月菜單和飲食紀錄：{url}\n"
@@ -150,7 +224,10 @@ def muse_prompt(url: str) -> str:
         "1. 把「最近 7 天的飲食紀錄」記進我的飲食日記，每餐記熱量、蛋白質、碳水、脂肪。\n"
         "2. 記住「接下來的包月菜單」。之後我說「今天包月午餐／晚餐吃了」，就照連結上那天的餐點記錄。\n"
         "3. 我在外面吃的東西會直接告訴你或拍照給你，請幫我估算後一起記。\n"
-        "4. 每天晚上幫我整理今天總共吃了多少熱量和蛋白質。\n"
+        "4. 每天晚上 8 點幫我整理今天吃了多少熱量和蛋白質，跟連結上的每日目標比，告訴我還差多少。\n"
+        "5. 同時看明天的包月菜單：如果明天的包月餐加上我平常其他餐，蛋白質還是不夠，給我 1～2 個補法，"
+        "可以是連結上的一日樂食加點（照上面的價格和營養），也可以是超商或家裡就有的東西。"
+        "我說要加點，你再到連結頁面的加點表單幫我送出（要在送餐前一天晚上 9 點前）；我沒同意不要下單。\n"
         "包月餐的營養數字以連結上的為準，不要自己重新估。"
     )
 
@@ -169,6 +246,8 @@ def render_page(payload: dict, *, page_url: str) -> str:
         for d in recent
     ) or '<p class="empty">最近 7 天沒有紀錄。</p>'
     prompt = muse_prompt(page_url)
+    target_html = _target_html(payload)
+    addon_html = _addon_html(payload["addon"], page_url)
     data_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     who = html.escape(payload.get("customer") or "")
     return f"""<!doctype html>
@@ -188,8 +267,11 @@ def render_page(payload: dict, *, page_url: str) -> str:
   <button type="button" onclick="navigator.clipboard&&navigator.clipboard.writeText(document.getElementById('prompt').innerText).then(()=>this.textContent='已複製')">複製</button>
 </div>
 <p class="sub" style="color:#6B6258">給 AI 讀的資料格式：<a href="{html.escape(page_url, quote=True)}.json" rel="nofollow">{html.escape(page_url)}.json</a></p>
+{target_html}
 <h2>接下來的包月菜單</h2>
 {up_html}
+<h2>加點（跟包月餐一起送）</h2>
+{addon_html}
 <h2>最近 7 天的飲食紀錄</h2>
 <p class="sub" style="color:#6B6258">在一日樂食 LINE 記的才會出現；包月餐點「已吃」或餐期過後自動記入。</p>
 {recent_html}
