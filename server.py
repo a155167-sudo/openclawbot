@@ -3718,6 +3718,7 @@ def _notify_admin_text(text: str) -> None:
     line_bot_api.push_message(get_admin_notify_uid(), TextSendMessage(text=text))
 
 
+import intervals_link
 import menu_addon
 import my_menu_link
 
@@ -3877,6 +3878,8 @@ def _my_menu_with_addons(user_id: str) -> dict:
     now = tw_now().replace(tzinfo=None)
     with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
         orders = menu_addon.list_for_user(conn, user_id, tw_today())
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        data["intervals"] = intervals_link.status(conn, user_id)
     data["addon"] = {
         "cutoff_hour": MENU_ADDON_CUTOFF_HOUR,
         "dates": [d.isoformat() for d in menu_addon.eligible_dates(
@@ -3885,6 +3888,14 @@ def _my_menu_with_addons(user_id: str) -> dict:
         "orders": orders,
     }
     return data
+
+
+def linked_intervals_credentials(user_id: str):
+    try:
+        with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            return intervals_link.credentials(conn, user_id)
+    except sqlite3.Error:
+        return None
 
 
 def _customer_name(user_id: str) -> str:
@@ -3982,6 +3993,43 @@ async def my_menu_addon(token: str, request: Request):
     ok, message = place_menu_addon(user_id, date_text=str(form.get("date") or ""),
                                    item_name=str(form.get("item") or ""), qty_text=str(form.get("qty") or "1"))
     return HTMLResponse(my_menu_link.render_result(message, page_url=_my_menu_page_url(token), ok=ok),
+                        status_code=200 if ok else 422, headers=_MY_MENU_HEADERS)
+
+
+def connect_intervals_for(user_id: str, api_key: str) -> tuple[bool, str]:
+    if not intervals_link.allow_attempt(user_id):
+        return False, "試太多次了，請一小時後再試，或傳「找客服」。"
+    ok, result = intervals_link.verify_key(api_key, http_get=requests.get)
+    if not ok:
+        return False, str(result)
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        intervals_link.save(conn, user_id, athlete_id=result["id"], api_key=api_key, name=result["name"],
+                            now=tw_now().strftime("%Y-%m-%d %H:%M:%S"))
+    text = f"🏃 運動資料已連結 intervals.icu（{result['id']}）。之後的週課表和運動分析會自動抓你的訓練紀錄。"
+    try:
+        line_bot_api.push_message(user_id, TextSendMessage(text=text))
+    except Exception as exc:
+        print(f"⚠️ intervals 連結通知客人失敗: {type(exc).__name__}")
+    try:
+        _notify_admin_text(f"🏃 {_customer_name(user_id)} 已連結 intervals.icu（{result['id']}）")
+    except Exception:
+        pass
+    return True, text
+
+
+@app.post("/me/{token}/intervals", response_class=HTMLResponse, include_in_schema=False)
+async def my_menu_intervals(token: str, request: Request):
+    user_id = _my_menu_user(token)
+    form = await request.form()
+    page_url = _my_menu_page_url(token)
+    if form.get("action") == "disconnect":
+        with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            removed = intervals_link.remove(conn, user_id)
+        message = "已取消連結 intervals.icu。也可以到 intervals.icu 的 Developer Settings 重新產生金鑰，讓舊的失效。" \
+            if removed else "目前沒有連結。"
+        return HTMLResponse(my_menu_link.render_result(message, page_url=page_url, ok=True), headers=_MY_MENU_HEADERS)
+    ok, message = connect_intervals_for(user_id, str(form.get("api_key") or ""))
+    return HTMLResponse(my_menu_link.render_result(message, page_url=page_url, ok=ok),
                         status_code=200 if ok else 422, headers=_MY_MENU_HEADERS)
 
 
@@ -13459,7 +13507,11 @@ def _generate_weekly_coach(uid, reply_token=None):
             except Exception as e:
                 print(f"⚠️ 取得下週排餐與設定失敗: {e}")
 
-        # 4. 抓 Intervals.icu 本週體能數據與活動
+        # 4. 抓 Intervals.icu 本週體能數據與活動（試算表沒有就用私人連結綁定的金鑰）
+        if not (intervals_id and intervals_key):
+            linked = linked_intervals_credentials(uid)
+            if linked:
+                intervals_id, intervals_key = linked
         icu_data = get_intervals_data(intervals_id, intervals_key) if (intervals_id and intervals_key) else None
         this_week_activities = []
         if intervals_id and intervals_key:
@@ -25279,7 +25331,7 @@ def get_intervals_data(athlete_id, api_key):
     if not athlete_id or not api_key: return None
     try:
         url = f"https://intervals.icu/api/v1/athlete/{athlete_id}"
-        resp = requests.get(url, auth=('athlete', api_key), timeout=10)
+        resp = requests.get(url, auth=('API_KEY', api_key), timeout=10)
         if resp.status_code == 200:
             data = resp.json()
             return {
@@ -25341,6 +25393,10 @@ async def get_lobster_targets(admin_secret: str, mode: str = "daily"):
                     # 從 Sheet 讀取個別 Intervals 設定
                     icu_id = str(row_today.get("Intervals_ID", ""))
                     icu_key = str(row_today.get("Intervals_API_Key", ""))
+                    if not (icu_id and icu_key):
+                        linked = linked_intervals_credentials(uid)
+                        if linked:
+                            icu_id, icu_key = linked
 
                     user_data = {
                         "user_id": uid,

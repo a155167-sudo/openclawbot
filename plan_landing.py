@@ -18,6 +18,7 @@ from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.parse import quote
 
+from intervals_link import MUSE_SETUP_GUIDE
 from fastapi import HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
@@ -425,6 +426,16 @@ GUIDE_GROUPS = (
          "打開連結按「複製」，把那段話貼給你的 AI 助理，它就會照我們的數字幫你記；外食直接跟它說或拍照給它。"
          "連結請不要公開分享，再傳一次「我的菜單連結」就會換新的。"),
     )),
+    ("運動的人", (
+        ("chart", "連結運動資料（intervals.icu）",
+         "有運動手錶的話，可以把訓練紀錄接進來，週課表和運動分析會自動參考。"
+         "不會設定沒關係：把網站上的設定說明交給你的 AI 助理（例如 Muse），它會先問你 Email、名字和用什麼手錶，"
+         "你同意後它幫你註冊、連結手錶，最後把金鑰貼到你的「我的菜單」頁面。密碼、驗證信和手錶帳號登入請自己來。"
+         "<br><b>給 AI 助理的設定說明（整段複製貼給它）：</b>"
+         '<span style="display:block;white-space:pre-line;background:#fff;border:2px dashed #D9CFB8;'
+         'border-radius:10px;padding:10px 12px;margin-top:6px;font-size:15px">'
+         + html.escape(MUSE_SETUP_GUIDE) + "</span>"),
+    )),
     ("有人幫你看著", (
         ("pen", "三日飲食分析",
          "第一次開通後 7 天內，有 3 天每天記滿 2 餐以上（包月餐點「已吃」也算），"
@@ -524,6 +535,7 @@ def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address:
         fees.append(f"{prev / 1000:g}–{max_m / 1000:g} 公里 NT${fee}" if prev else f"1 公里內 NT${fee}")
         prev = max_m
     faq = "\n".join(f"- {q} {a}" for q, a in FAQ_ITEMS)
+    intervals_guide = MUSE_SETUP_GUIDE
     return f"""# 一日樂食 Deli Express 南京店｜包月健康便當
 
 > 台北松山區的健康便當店。包月方案依客人目標排好四週的午餐和晚餐，每餐標好熱量與蛋白質；客人在 LINE 拍照就能估外食熱量。
@@ -552,6 +564,9 @@ def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address:
 客人在 LINE 傳「我的菜單連結」會拿到私人連結（{base_url}/me/…）。
 頁面有接下來的包月菜單與最近 7 天飲食紀錄（每餐熱量、蛋白質、碳水、脂肪）；同一網址加 .json 是給 AI 讀的資料。
 包月餐的營養數字請以連結內容為準。連結含個人飲食資料，只在客人本人同意下使用。
+
+## 已訂包月的客人：幫他連結運動資料（intervals.icu）
+{intervals_guide}
 
 ## 常見問題
 {faq}
