@@ -121,6 +121,12 @@ def build_payload(data: dict, *, page_url: str = "") -> dict:
             "menu": addon.get("menu", []),
             "my_orders": addon.get("orders", []),
         },
+        "intervals_icu": {
+            "connected": bool((data.get("intervals") or {}).get("connected")),
+            "connect_url": f"{page_url}/intervals" if page_url else "",
+            "how": "對 connect_url 送出表單欄位 api_key（intervals.icu Settings → Developer Settings 的 API Key）。"
+                   "系統會當場試連，成功才保存。只在顧客本人同意後進行。",
+        },
     }
 
 
@@ -207,6 +213,22 @@ def _addon_html(addon: dict, page_url: str) -> str:
 </form>"""
 
 
+def _intervals_html(info: dict, page_url: str) -> str:
+    action = f"{html.escape(page_url, quote=True)}/intervals"
+    if info.get("connected"):
+        return f"""<p>✅ 已連結。週課表和運動分析會自動抓你的訓練紀錄。</p>
+<form method="post" action="{action}"><input type="hidden" name="action" value="disconnect">
+<button type="submit">取消連結</button></form>"""
+    return f"""<p class="sub" style="color:#6B6258">有 intervals.icu 帳號的話，到 intervals.icu 的 Settings → 最下面 Developer Settings，
+按 API Key 旁的 (view) 複製，貼在這裡。沒有帳號，可以請你的 AI 助理照
+<a href="/plan#guide">網站上的說明</a>帶你註冊（密碼請自己輸入）。</p>
+<form method="post" action="{action}" class="day">
+  <label>API Key <input type="password" name="api_key" autocomplete="off" required
+    style="font:inherit;padding:8px;border-radius:8px;border:2px solid #CFC7B8;width:100%"></label><br>
+  <button type="submit">連結</button>
+</form>"""
+
+
 def render_result(message: str, *, page_url: str, ok: bool) -> str:
     color = "var(--green)" if ok else "#B42318"
     return f"""<!doctype html><html lang="zh-Hant-TW"><head><meta charset="utf-8">
@@ -248,6 +270,7 @@ def render_page(payload: dict, *, page_url: str) -> str:
     prompt = muse_prompt(page_url)
     target_html = _target_html(payload)
     addon_html = _addon_html(payload["addon"], page_url)
+    intervals_html = _intervals_html(payload["intervals_icu"], page_url)
     data_json = json.dumps(payload, ensure_ascii=False).replace("</", "<\\/")
     who = html.escape(payload.get("customer") or "")
     return f"""<!doctype html>
@@ -272,6 +295,8 @@ def render_page(payload: dict, *, page_url: str) -> str:
 {up_html}
 <h2>加點（跟包月餐一起送）</h2>
 {addon_html}
+<h2>連結運動資料（intervals.icu）</h2>
+{intervals_html}
 <h2>最近 7 天的飲食紀錄</h2>
 <p class="sub" style="color:#6B6258">在一日樂食 LINE 記的才會出現；包月餐點「已吃」或餐期過後自動記入。</p>
 {recent_html}
