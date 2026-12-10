@@ -3702,6 +3702,27 @@ plan_landing.register_plan_landing_routes(
     },
 )
 
+import web_reservation
+
+
+def _notify_admin_text(text: str) -> None:
+    line_bot_api.push_message(get_admin_notify_uid(), TextSendMessage(text=text))
+
+
+web_reservation.register_routes(
+    app,
+    db_path_getter=lambda: DB_PATH,
+    page_context=lambda: {
+        "meal_low": SUBSCRIPTION_MEAL_LOW,
+        "meal_high": SUBSCRIPTION_MEAL_HIGH,
+        "period_weeks": SUBSCRIPTION_PERIOD_WEEKS,
+    },
+    oa_id=plan_landing.LINE_OA_ID,
+    friend_url=plan_landing.line_add_friend_url(),
+    notify_admin=_notify_admin_text,
+    now_text=lambda: tw_now().strftime("%Y-%m-%d %H:%M:%S"),
+)
+
 
 @app.get("/health")
 def health_check():
@@ -24485,6 +24506,15 @@ def handle_message(event):
             not has_vip and raw_message in public_menu_aliases
         ):
             line_bot_api.reply_message(event.reply_token, build_subscription_intro_flex(user_id))
+            return
+        if web_reservation.BIND_PATTERN.match(raw_message or ""):
+            reply = web_reservation.handle_line_bind(
+                raw_message, user_id, db_path=DB_PATH,
+                now=tw_now().strftime("%Y-%m-%d %H:%M:%S"),
+                form_link_for=get_subscription_form_link, notify_admin=_notify_admin_text,
+            )
+            if reply:
+                line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
             return
         if raw_message == "找客服":
             line_bot_api.reply_message(event.reply_token, TextSendMessage(
