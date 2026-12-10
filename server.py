@@ -2,6 +2,7 @@ import hashlib
 import hmac
 import os
 import json
+import logging
 import math
 import sqlite3
 import sys
@@ -3743,7 +3744,16 @@ def _my_menu_recent(conn, user_id: str, today: date) -> list[dict]:
                     continue
             elif str(row[17] or "").strip():
                 continue
-            n = item.get("nutrition") or {}
+            n = dict(item.get("nutrition") or {})
+            if item.get("subscription_meal_id"):
+                # 包月餐的打卡紀錄只存熱量與蛋白質；碳水、脂肪以菜單為準補上。
+                dish = _my_menu_dish(item.get("product_name") or "")
+                n.setdefault("carbohydrate_g", dish.get("carbs"))
+                n.setdefault("fat_g", dish.get("fat"))
+                if n.get("carbohydrate_g") is None:
+                    n["carbohydrate_g"] = dish.get("carbs")
+                if n.get("fat_g") is None:
+                    n["fat_g"] = dish.get("fat")
             when = ""
             try:
                 when = (datetime.fromisoformat(str(item["consumed_at"]).replace("Z", "")) + timedelta(hours=8)).strftime("%H:%M")
@@ -3844,6 +3854,19 @@ def _my_menu_user(token: str) -> str:
         raise HTTPException(status_code=404)
     return uid
 
+
+class _RedactMyMenuToken(logging.Filter):
+    """存取紀錄不要留下私人連結的 token。"""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.args, tuple) and len(record.args) >= 3 and "/me/" in str(record.args[2]):
+            args = list(record.args)
+            args[2] = re.sub(r"/me/[^/?\s.]+", "/me/***", str(args[2]))
+            record.args = tuple(args)
+        return True
+
+
+logging.getLogger("uvicorn.access").addFilter(_RedactMyMenuToken())
 
 _MY_MENU_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"}
 
