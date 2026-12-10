@@ -2708,13 +2708,13 @@ ADMIN_ONLY_EXACT_COMMANDS = {
     "#清空熱量", "#刪除檔案", "#重置", "重置本週", "檢查數據", "#待審營養份量",
     "#待審餐點", "#待核換餐", "#查核換餐", "#取得換餐確認指令",
     "#確認換餐已套用", "#確認換餐未套用", "#排餐鎖狀態", "#營養師提醒",
-    "#首批名額",
+    "#首批名額", "#加點清單", "#加點帳",
 }
 ADMIN_ONLY_PREFIXES = (
     "@靜音 ", "@解除靜音 ", "#喚醒AI ", "#上傳點數\n", "#核准延餐 ", "#拒絕延餐 ",
     "#核准訂單 ", "#拒絕訂單 ", "#開通訂單 ", "#核准營養份量 ",
     "#查核換餐 ", "#取得換餐確認指令 ", "#確認換餐已套用 ",
-    "#確認換餐未套用 ", "#解除排餐鎖 ", "#健檢測試 "
+    "#確認換餐未套用 ", "#解除排餐鎖 ", "#健檢測試 ", "#加點清單 ", "#加點結清 "
 )
 
 BOUND_ADMIN_EXACT_COMMANDS = {
@@ -2738,7 +2738,7 @@ PRIVILEGED_COMMAND_STEMS = (
     "#拒絕訂單", "#開通訂單", "#核准營養份量", "#待核換餐",
     "#查核換餐", "#取得換餐確認指令", "#確認換餐已套用", "#確認換餐未套用",
     "健康回報", "今日健康日報", "重新整理今日報告", "#排餐鎖狀態", "#解除排餐鎖",
-    "#營養師提醒", "#首批名額", "#健檢測試",
+    "#營養師提醒", "#首批名額", "#健檢測試", "#加點",
 )
 PRIVILEGED_SHORT_COMMANDS = {"#教", "#管"}
 
@@ -3531,6 +3531,10 @@ def notify_next_health_check_supplement():
         return notify_health_check_supplement_once(case_id)
 
 
+MENU_ADDON_DIGEST_ENABLED = str(os.environ.get("MENU_ADDON_DIGEST_ENABLED", "false")).strip().lower() not in (
+    "0", "false", "no", "off")
+
+
 def register_health_check_delivery_job(scheduler):
     scheduler.add_job(
         deliver_next_health_check_report,
@@ -3566,7 +3570,7 @@ async def lifespan(app: FastAPI):
     dedicated_health_check_trigger = _health_check_delivery_recovery_is_active()
     if (not ENABLE_SCHEDULER and not dedicated_health_check_trigger
             and not PLANNED_MEAL_AUTO_EATEN_ENABLED and not DIETITIAN_ALERTS_ENABLED
-            and not FIRST_BATCH_TRIAL_ENABLED):
+            and not FIRST_BATCH_TRIAL_ENABLED and not MENU_ADDON_DIGEST_ENABLED):
         print(f"⏸️ 自動定時器未啟動（APP_ENV={APP_ENV}）")
         yield
         return
@@ -3595,6 +3599,10 @@ async def lifespan(app: FastAPI):
         scheduler.add_job(send_dietitian_alerts, 'cron', hour=21, minute=0,
                           max_instances=1, coalesce=True)
         print("✅ 營養師提醒清單：每天 21:00（Asia/Taipei）")
+    if MENU_ADDON_DIGEST_ENABLED:
+        scheduler.add_job(send_menu_addon_digest, 'cron', hour=MENU_ADDON_CUTOFF_HOUR, minute=5,
+                          max_instances=1, coalesce=True)
+        print(f"✅ 明日加點清單：每天 {MENU_ADDON_CUTOFF_HOUR}:05")
     if FIRST_BATCH_TRIAL_ENABLED:
         scheduler.add_job(run_first_batch_payment_deadlines, 'interval', minutes=10,
                           max_instances=1, coalesce=True)
@@ -3710,6 +3718,7 @@ def _notify_admin_text(text: str) -> None:
     line_bot_api.push_message(get_admin_notify_uid(), TextSendMessage(text=text))
 
 
+import menu_addon
 import my_menu_link
 
 _MY_MENU_CACHE: dict[str, tuple[float, dict]] = {}
@@ -3842,16 +3851,49 @@ def collect_my_menu_data(user_id: str) -> dict:
         return cached[1]
     today = tw_today()
     with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
-        hp = conn.execute("SELECT name, sheet_name FROM health_profile WHERE user_id=?", (user_id,)).fetchone()
+        hp = conn.execute("SELECT name, sheet_name, tdee, protein FROM health_profile WHERE user_id=?",
+                          (user_id,)).fetchone()
         name, sheet_name = (hp[0] or "", hp[1] or "") if hp else ("", "")
+        target = None
+        if hp and hp[2] is not None:
+            target = {"kcal": float(hp[2]), "protein_g": float(hp[3]) if hp[3] is not None else None}
         data = {
             "name": name,
+            "target": target,
             "generated_at": tw_now().strftime("%Y-%m-%d %H:%M"),
             "recent": _my_menu_recent(conn, user_id, today),
             "upcoming": _my_menu_upcoming(conn, user_id, sheet_name, today),
         }
     _MY_MENU_CACHE[user_id] = (time.time(), data)
     return data
+
+
+MENU_ADDON_CUTOFF_HOUR = int(os.environ.get("MENU_ADDON_CUTOFF_HOUR") or 21)
+
+
+def _my_menu_with_addons(user_id: str) -> dict:
+    """排餐與紀錄可快取；加點的可選日期與已加點每次即時算。"""
+    data = dict(collect_my_menu_data(user_id))
+    now = tw_now().replace(tzinfo=None)
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        orders = menu_addon.list_for_user(conn, user_id, tw_today())
+    data["addon"] = {
+        "cutoff_hour": MENU_ADDON_CUTOFF_HOUR,
+        "dates": [d.isoformat() for d in menu_addon.eligible_dates(
+            [day["date"] for day in data.get("upcoming", [])], now, MENU_ADDON_CUTOFF_HOUR)],
+        "menu": menu_addon.addon_menu(MAIN_DISHES),
+        "orders": orders,
+    }
+    return data
+
+
+def _customer_name(user_id: str) -> str:
+    try:
+        with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            row = conn.execute("SELECT name FROM health_profile WHERE user_id=?", (user_id,)).fetchone()
+    except sqlite3.Error:
+        row = None
+    return (row[0] if row and row[0] else "") or f"客人…{user_id[-6:]}"
 
 
 def _my_menu_user(token: str) -> str:
@@ -3878,17 +3920,97 @@ logging.getLogger("uvicorn.access").addFilter(_RedactMyMenuToken())
 _MY_MENU_HEADERS = {"Cache-Control": "no-store", "X-Robots-Tag": "noindex, nofollow", "Referrer-Policy": "no-referrer"}
 
 
+def _my_menu_page_url(token: str) -> str:
+    return f"{PUBLIC_BASE_URL.rstrip('/')}/me/{token}"
+
+
 @app.get("/me/{token}.json", include_in_schema=False)
 def my_menu_json(token: str):
-    payload = my_menu_link.build_payload(collect_my_menu_data(_my_menu_user(token)))
+    payload = my_menu_link.build_payload(_my_menu_with_addons(_my_menu_user(token)),
+                                         page_url=_my_menu_page_url(token))
     return JSONResponse(payload, headers=_MY_MENU_HEADERS)
 
 
 @app.get("/me/{token}", response_class=HTMLResponse, include_in_schema=False)
 def my_menu_page(token: str):
-    payload = my_menu_link.build_payload(collect_my_menu_data(_my_menu_user(token)))
-    page_url = f"{PUBLIC_BASE_URL.rstrip('/')}/me/{token}"
+    page_url = _my_menu_page_url(token)
+    payload = my_menu_link.build_payload(_my_menu_with_addons(_my_menu_user(token)), page_url=page_url)
     return HTMLResponse(my_menu_link.render_page(payload, page_url=page_url), headers=_MY_MENU_HEADERS)
+
+
+def place_menu_addon(user_id: str, *, date_text: str, item_name: str, qty_text: str) -> tuple[bool, str]:
+    """建立一筆加點；回傳 (成功, 給客人看的訊息)。"""
+    data = _my_menu_with_addons(user_id)
+    addon = data["addon"]
+    if date_text not in addon["dates"]:
+        return False, f"這天不能加點：只能選有包月送餐的日子，而且要在送餐前一天晚上 {MENU_ADDON_CUTOFF_HOUR}:00 前。"
+    item = next((m for m in addon["menu"] if m["item"] == item_name), None)
+    if item is None:
+        return False, "找不到這個品項，請從清單選。"
+    try:
+        qty = int(qty_text)
+    except (TypeError, ValueError):
+        qty = 0
+    if not 1 <= qty <= menu_addon.MAX_QTY:
+        return False, f"數量請選 1～{menu_addon.MAX_QTY}。"
+    service_date = date.fromisoformat(date_text)
+    now = tw_now().replace(tzinfo=None)
+    try:
+        with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            addon_id = menu_addon.create(conn, user_id=user_id, service_date=service_date, item=item, qty=qty, now=now)
+    except ValueError as exc:
+        return False, str(exc)
+    amount = item["price"] * qty
+    text = menu_addon.confirm_text(addon_id, service_date, item["item"], qty, amount,
+                                   menu_addon.cutoff_for(service_date, MENU_ADDON_CUTOFF_HOUR))
+    try:
+        line_bot_api.push_message(user_id, TextSendMessage(text=text))
+    except Exception as exc:
+        print(f"⚠️ 加點確認推播失敗 #{addon_id}: {type(exc).__name__}")
+    try:
+        _notify_admin_text(f"🧺 新加點 #{addon_id}：{_customer_name(user_id)} "
+                           f"{service_date.month}/{service_date.day} {item['item']} ×{qty}（${amount}，下期一起算）")
+    except Exception as exc:
+        print(f"⚠️ 加點通知管理員失敗 #{addon_id}: {type(exc).__name__}")
+    return True, text
+
+
+@app.post("/me/{token}/addon", response_class=HTMLResponse, include_in_schema=False)
+async def my_menu_addon(token: str, request: Request):
+    user_id = _my_menu_user(token)
+    form = await request.form()
+    ok, message = place_menu_addon(user_id, date_text=str(form.get("date") or ""),
+                                   item_name=str(form.get("item") or ""), qty_text=str(form.get("qty") or "1"))
+    return HTMLResponse(my_menu_link.render_result(message, page_url=_my_menu_page_url(token), ok=ok),
+                        status_code=200 if ok else 422, headers=_MY_MENU_HEADERS)
+
+
+def cancel_menu_addon_text(user_id: str, addon_id: int) -> str:
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        result, addon = menu_addon.cancel(conn, user_id=user_id, addon_id=addon_id,
+                                          now=tw_now().replace(tzinfo=None), cutoff_hour=MENU_ADDON_CUTOFF_HOUR)
+    if result == "cancelled":
+        try:
+            _notify_admin_text(f"🧺 取消加點 #{addon_id}：{_customer_name(user_id)} {addon['service_date']} "
+                               f"{addon['item']} ×{addon['qty']}")
+        except Exception:
+            pass
+        return f"已取消加點 #{addon_id}（{addon['item']} ×{addon['qty']}）。"
+    if result == "too_late":
+        return f"加點 #{addon_id} 已經過了截止時間（送餐前一天 {MENU_ADDON_CUTOFF_HOUR}:00），請傳「找客服」。"
+    if result == "already":
+        return f"加點 #{addon_id} 已經取消過了。"
+    return f"找不到加點 #{addon_id}。"
+
+
+def send_menu_addon_digest() -> None:
+    """每天截止後，把明天的加點清單推給店家備料。"""
+    tomorrow = tw_today() + timedelta(days=1)
+    with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+        text = menu_addon.list_for_date(conn, tomorrow, _customer_name)
+    if "：沒有" in text:
+        return
+    _notify_admin_text(text)
 
 
 def issue_my_menu_link(user_id: str) -> str:
@@ -24130,6 +24252,33 @@ def _handle_message_impl(event, non_vip_subscription_quote_kind=None):
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=run_staging_health_check_qa(target_uid)))
         return
 
+    elif msg == "#加點清單" or msg.startswith("#加點清單 "):
+        arg = msg[len("#加點清單"):].strip()
+        target_day = tw_today() + timedelta(days=1)
+        m = re.fullmatch(r"(\d{1,2})[/-](\d{1,2})", arg)
+        if m:
+            target_day = date(tw_today().year, int(m.group(1)), int(m.group(2)))
+            if target_day < tw_today() - timedelta(days=180):
+                target_day = target_day.replace(year=target_day.year + 1)
+        with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            text = menu_addon.list_for_date(conn, target_day, _customer_name)
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=text))
+        return
+
+    elif msg == "#加點帳":
+        with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            text = menu_addon.unbilled_text(conn, _customer_name)
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=text))
+        return
+
+    elif msg.startswith("#加點結清 "):
+        target_uid = msg.split(" ", 1)[1].strip()
+        with closing(sqlite3.connect(DB_PATH, timeout=10)) as conn:
+            count, amount = menu_addon.settle(conn, target_uid, tw_now().replace(tzinfo=None))
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(
+            text=f"已結清 {_customer_name(target_uid)} 的加點：{count} 筆 ${amount:,}。"))
+        return
+
     elif msg == "#首批名額":
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=build_first_batch_roster_text()))
         return
@@ -24753,6 +24902,11 @@ def handle_message(event):
             )
             if reply:
                 line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply))
+            return
+        cancel_match = menu_addon.CANCEL_PATTERN.match(raw_message or "")
+        if cancel_match:
+            line_bot_api.reply_message(event.reply_token, TextSendMessage(
+                text=cancel_menu_addon_text(user_id, int(cancel_match.group(1)))))
             return
         if raw_message in my_menu_link.COMMANDS:
             if has_vip:

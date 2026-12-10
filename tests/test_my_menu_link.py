@@ -78,8 +78,8 @@ def srv(tmp_path, monkeypatch):
     monkeypatch.setattr(server, "PUBLIC_BASE_URL", "https://example.com")
     server._MY_MENU_CACHE.clear()
     with closing(sqlite3.connect(db)) as conn:
-        conn.execute("CREATE TABLE health_profile (user_id TEXT PRIMARY KEY, name TEXT, sheet_name TEXT)")
-        conn.execute("INSERT INTO health_profile VALUES ('Uaaa', '小明', '')")
+        conn.execute("CREATE TABLE health_profile (user_id TEXT PRIMARY KEY, name TEXT, sheet_name TEXT, tdee REAL, protein REAL)")
+        conn.execute("INSERT INTO health_profile VALUES ('Uaaa', '小明', '', 1800, 110)")
         conn.commit()
     return server
 
@@ -93,6 +93,7 @@ def test_routes_require_valid_token(srv):
     assert page.headers["cache-control"] == "no-store" and "小明" in page.body.decode()
     data = json.loads(srv.my_menu_json(token).body)
     assert data["customer"] == "小明" and len(data["recent_food_log"]) == 7
+    assert data["daily_target"] == {"kcal": 1800.0, "protein_g": 110.0}
     with pytest.raises(HTTPException):
         srv.my_menu_page("not-a-real-token")
 
