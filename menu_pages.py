@@ -202,6 +202,41 @@ def render_menu(items) -> str:
     return _page("菜單與營養標示", body, description="一日樂食全部菜單的熱量、蛋白質、碳水、脂肪與價格")
 
 
+PAIR_SLUGS = {f"{a}-{b}": (pa, pb) for pa, a in PROTEINS.items() for pb, b in PROTEINS.items() if pa != pb}
+LABEL_PAIRS = (("雞肉", "豬肉"), ("牛肉", "番牛"), ("鱸魚", "鮭魚"), ("豆腐", "鷹嘴豆"))
+
+
+def pair_slug(a: str, b: str) -> str:
+    return f"{PROTEINS[a]}-{PROTEINS[b]}"
+
+
+def render_pair(items, proteins, base_url: str = BASE_URL) -> str:
+    """餐盒貼紙 QR 打開的頁面：這張貼紙上的兩種蛋白質，每道菜都有「複製給 AI 助理」。"""
+    blocks = []
+    n = 0
+    for protein in proteins:
+        rows = []
+        for item in [i for i in items if i["protein"] == protein]:
+            n += 1
+            rows.append(f"""<div class="dish">
+  <div class="dt"><a href="/m/{item['slug']}"><b>{html.escape(item['name'])}</b></a>
+    <span class="hint">{_n(item['kcal'])} 大卡・蛋白質 {_n(item['protein_g'])}g・碳水 {_n(item['carbs_g'])}g・脂肪 {_n(item['fat_g'])}g</span></div>
+  <span class="hidden" id="d{n}">{html.escape(log_prompt(item, base_url))}</span>
+  <button type="button" onclick="copyText('d{n}', this)">複製</button>
+</div>""")
+        blocks.append(f"<h2>{html.escape(protein)}</h2>{''.join(rows)}")
+    body = f"""
+<div class="box">找到你這盒的那一道 → 按「<b>複製</b>」→ 貼給你的 AI 助理（例如 Muse），它就會照店家的數字記錄。
+<br><a href="/ai">第一次用 AI 助理？看這裡</a></div>
+{''.join(blocks)}
+<p><a href="/menu">看全部菜單</a>・<a href="/plan">想每天都算好？看包月</a></p>"""
+    return _page("・".join(proteins) + " 營養標示", body,
+                 head_extra="<style>.dish{display:flex;align-items:center;justify-content:space-between;gap:10px;"
+                            "border-bottom:1px solid #F0EBDD;padding:8px 0}.dish button{margin:0;flex:none}"
+                            ".dt{display:flex;flex-direction:column}.hidden{position:absolute;left:-9999px}</style>",
+                 description="一日樂食 " + "、".join(proteins) + " 各餐點的熱量與營養素")
+
+
 AI_PROMPTS = (
     ("每天幫我記錄、算還差多少",
      "從今天開始幫我記錄每一餐。我會跟你說吃了什麼或拍照給你，請估熱量和蛋白質；如果是一日樂食的餐，"
@@ -265,6 +300,14 @@ def register_routes(app, *, csv_path_getter=lambda: "menu.csv", base_url: str = 
         if item is None:
             return HTMLResponse(_page("找不到這道菜", '<p><a href="/menu">看全部菜單</a></p>'), status_code=404)
         return HTMLResponse(render_dish(item, base_url), headers={"Cache-Control": "public, max-age=600"})
+
+    @app.get("/p/{pair}", response_class=HTMLResponse, include_in_schema=False)
+    def pair_page(pair: str):
+        proteins = PAIR_SLUGS.get(pair)
+        if proteins is None:
+            return HTMLResponse(_page("找不到這張貼紙", '<p><a href="/menu">看全部菜單</a></p>'), status_code=404)
+        return HTMLResponse(render_pair(load_items(csv_path_getter()), proteins, base_url),
+                            headers={"Cache-Control": "public, max-age=600"})
 
     @app.get("/ai", response_class=HTMLResponse, include_in_schema=False)
     def ai_guide():

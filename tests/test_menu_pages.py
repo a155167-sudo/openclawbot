@@ -59,3 +59,15 @@ def test_landing_links_and_llms():
     txt = plan_landing.llms_txt(meal_low=140, meal_high=220, period_weeks=4, store_address="x",
                                 fee_tiers=((1000, 30, ""),))
     assert "/menu.json" in txt and "/m/chicken-lowcarb" in txt and "/ai" in txt
+
+
+def test_pair_page_for_label_qr():
+    app = FastAPI()
+    mp.register_routes(app, base_url="https://x.test")
+    c = TestClient(app)
+    for a, b in mp.LABEL_PAIRS:
+        assert c.get(f"/p/{mp.pair_slug(a, b)}").status_code == 200
+    page = c.get("/p/chicken-pork").text
+    assert page.count('class="dish"') == 12 and "雞肉低碳" in page and "豬肉番茄麵" in page
+    assert page.count("複製</button>") == 12 and "379 大卡" in page
+    assert c.get("/p/chicken-chicken").status_code == 404
