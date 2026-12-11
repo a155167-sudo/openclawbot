@@ -421,6 +421,10 @@ GUIDE_GROUPS = (
          "份量不對可以先調整。有寫克數會更準。"),
         ("chart", "看今天吃了多少",
          "傳「首頁」或「今日進度」，會看到今天的熱量、蛋白質還差多少，以及每一筆紀錄。"),
+        ("chat", "在店裡吃，也能記進 AI 助理",
+         "餐盒或收據上的 QR code 掃一下，會打開那一餐的熱量、蛋白質、碳水、脂肪，"
+         "按「複製」貼給你的 AI 助理（例如 Muse），它就照店家的準確數字記。"
+         '還不熟 AI 助理的話，看<a href="/ai">用 AI 助理管健康</a>的 5 段提示詞；全部菜單在<a href="/menu">這裡</a>。'),
         ("chat", "交給 AI 助理（例如 Muse）記錄",
          "在 LINE 傳「我的菜單連結」，會收到一個私人連結，裡面有接下來的包月菜單和最近 7 天的紀錄，每餐都有熱量、蛋白質、碳水、脂肪。"
          "打開連結按「複製」，把那段話貼給你的 AI 助理，它就會照我們的數字幫你記；外食直接跟它說或拍照給它。"
@@ -567,6 +571,14 @@ def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address:
 
 ## 已訂包月的客人：幫他連結運動資料（intervals.icu）
 {intervals_guide}
+
+## 菜單與營養標示（每一道都有）
+全部菜單：{base_url}/menu（給 AI 讀：{base_url}/menu.json，含熱量、蛋白質、碳水、脂肪、糖、鈉、價格）。
+單一道菜：{base_url}/m/<slug>，例如 {base_url}/m/chicken-lowcarb。店裡餐盒與收據上的 QR code 指到這裡。
+客人請你記錄一日樂食的餐點時，請以這些標示值為準，不要重新估算。
+
+## 用 AI 助理管健康
+{base_url}/ai 有 5 段給顧客的提示詞（每日記錄、外食挑選、每週回顧、追蹤表、配合運動）。
 
 ## 常見問題
 {faq}
@@ -816,6 +828,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
     <p>一日樂食 Deli Express</p>
     <p>{html.escape(store_address)}</p>
     <p>{OPENING_HOURS_TEXT}</p>
+    <p><a href="/menu">菜單與營養標示</a>・<a href="/ai">用 AI 助理管健康</a></p>
   </div>
 </footer>
 </body>
