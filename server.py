@@ -3712,6 +3712,9 @@ plan_landing.register_plan_landing_routes(
 )
 
 import web_reservation
+import menu_pages
+
+menu_pages.register_routes(app, base_url=(os.environ.get("SITE_BASE_URL") or "https://deliexpress-ai.com").rstrip("/"))
 
 
 def _notify_admin_text(text: str) -> None:
