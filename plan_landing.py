@@ -228,6 +228,7 @@ td:last-child, th:last-child { padding-right: 0; text-align: right; }
 th { color: var(--char); font-weight: 700; font-size: 14px; }
 .note { font-size: 15px; margin-top: 14px; }
 .note.strong { color: var(--char); font-weight: 700; }
+.example { margin-top: 16px; padding: 14px 16px; border: 2px dashed currentColor; border-radius: 12px; font-size: 15px; line-height: 1.7; }
 .fees { margin-top: 16px; }
 .fees summary { cursor: pointer; font-weight: 700; color: var(--char); }
 .fees table { margin-top: 8px; }
@@ -455,7 +456,9 @@ GUIDE_GROUPS = (
 FAQ_ITEMS = (
     ("什麼時候開始？", "每期四週，從下週一開始。週日晚上 8 點以後報名，會排到再下一個週一。"),
     ("什麼時候要付款？", "開始前的週日晚上 8 點以前完成匯款。首批名額逾時沒付款，會釋出給下一位。"),
-    ("某一餐沒吃怎麼辦？", "在今日總覽點「沒吃」就好，當天晚上 11:59 前都能改。"),
+    ("某天不吃怎麼辦？", "事先知道哪天不吃，在 LINE 用「改期」把那天的餐挪到別天，不會浪費。當天臨時沒吃，在今日總覽點「沒吃」，飲食紀錄就不會算進去（當天晚上 11:59 前都能改）。"),
+    ("便當怎麼保存、加熱？", "午晚兩個便當一起送，晚餐那盒請放冰箱冷藏；吃之前連餐盒直接微波加熱就可以。"),
+    ("可以先試吃看看嗎？", "可以選「一週體驗」：吃一週、原價、每人一次。吃完想繼續，再訂四週包月，第一次訂四週一樣有首批 9 折（名額內）和三日飲食分析。"),
     ("三日飲食分析要另外付錢嗎？", "不用。第一次訂包月就送一次，AI 整理你的三天紀錄，店家看過後傳到你的 LINE。"),
     ("我有不吃的食物", "填包月資料時寫上，排餐會避開。"),
     ("可以固定吃某幾樣嗎？", "可以。填包月資料時勾想固定吃的餐點（肉類 × 餐盒）：勾兩樣以上會輪流排；只勾一樣，每天午餐固定這道、晚餐照你的偏好搭配。不勾就由系統幫你配。"),
@@ -484,7 +487,7 @@ AI_CONCIERGE = """如果使用者把這個網站交給你，請照下面的方�
    C. 直接訂包月
 3. 選 A：問目標（減脂／維持體重／增肌）、性別、年齡、身高、體重、平常活動量，估每天大概需要的熱量和蛋白質。之後每天幫他記錄每一餐、晚上 8 點總結還差多少。一日樂食的餐點以 {base}/menu.json 的標示為準，不要重新估。
 4. 選 B：請他給地址或附近地標，用 {base}/plan/check?address=地址 查（也有 {base}/plan/check.json?address=地址）。再問每週想吃幾天（2／3／5 天）、取餐方式（一般外送／晚鳥外送／自取），照查到的結果告訴他四週大概多少錢。
-5. 選 C，或 B 之後想訂：照 {base}/plan/reserve 的欄位一次問完（稱呼、手機、性別、年齡、身高、體重、活動量、目標、每週哪幾天、取餐方式與地址、喜歡的主食與蛋白質、不吃的食物、想固定吃的餐點、有沒有運動手錶），送出前讓他確認，再幫他送出。拿到 6 碼預約碼後，請他本人加 LINE（@a25080337）傳「預約碼 XXXXXX」；一天內沒收到 LINE 的菜單和金額，再提醒他一次。
+5. 選 C，或 B 之後想訂：先問他要「四週包月」還是「一週體驗」（原價、每人一次、先吃吃看），再照 {base}/plan/reserve 的欄位一次問完（稱呼、手機、性別、年齡、身高、體重、活動量、目標、每週哪幾天、取餐方式與地址、喜歡的主食與蛋白質、不吃的食物、想固定吃的餐點、有沒有運動手錶），送出前讓他確認，再幫他送出。拿到 6 碼預約碼後，請他本人加 LINE（@a25080337）傳「預約碼 XXXXXX」；一天內沒收到 LINE 的菜單和金額，再提醒他一次。
 6. 不能替他付款、不能用他的 LINE。身高體重等資料只在他同意後使用。這些是一般飲食建議，不是醫療建議；有疾病、服藥或懷孕請他先問醫師。"""
 
 
@@ -653,6 +656,26 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
         '<p class="note strong">首批試跑期間，第一期餐費再打 9 折（運費不折）。</p>'
         if first_batch_open else ""
     )
+    ex_days, ex_fee = 5, (fee_tiers[1][1] if len(fee_tiers) > 1 else fee_tiers[0][1])
+    ex_meals, ex_trips = ex_days * 2 * period_weeks, ex_days * period_weeks
+    ex_low, ex_high = ex_meals * meal_low, ex_meals * meal_high
+    ex_fee_total = ex_fee * ex_trips
+    ex_discount = (
+        f"<br>首批 9 折後：約 {_money(ex_low - ex_low // 10 + ex_fee_total)}～{_money(ex_high - ex_high // 10 + ex_fee_total)}"
+        if first_batch_open else ""
+    )
+    price_example = (
+        f'<div class="example"><b>算給你看</b>：每週 {ex_days} 天、住 1～1.5 公里、一般外送<br>'
+        f"餐費 {ex_meals} 餐 {_money(ex_low)}～{_money(ex_high)} ＋ 運費 {_money(ex_fee)} × {ex_trips} 趟 {_money(ex_fee_total)}<br>"
+        f"<b>合計約 {_money(ex_low + ex_fee_total)}～{_money(ex_high + ex_fee_total)}</b>{ex_discount}<br>"
+        f'<a href="/plan/check">輸入地址，算你家的運費和總價 →</a></div>'
+    )
+    trial_meals = ex_days * 2
+    trial_note = (
+        f'<p class="note">想先試試？<b>一週體驗</b>：吃一週（例如每週 {ex_days} 天＝{trial_meals} 餐，'
+        f"餐費 {_money(trial_meals * meal_low)}～{_money(trial_meals * meal_high)}），原價、每人一次。"
+        '<a href="/plan/reserve?plan=一週體驗">預約一週體驗</a></p>'
+    )
     eat_icons = _icon_row((("tap", "點「吃了」<br>就記好"), ("chart", "剩多少<br>一眼看到"),
                            ("clock", "忘了點<br>自動記")))
     photo_icons = _icon_row((("camera", "拍照或<br>打一句話"), ("flame", "估熱量<br>和蛋白質"),
@@ -795,7 +818,9 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
         <tbody>{price_rows}</tbody>
       </table>
       {first_batch_note}
-      <p class="note">實際金額以 LINE 估價為準，外送另計運費。<a href="/plan/reserve">先在網頁預約</a></p>
+      {price_example}
+      {trial_note}
+      <p class="note">實際金額以 LINE 估價為準。<a href="/plan/reserve">先在網頁預約</a></p>
     </div>
   </div>
 </section>

@@ -4159,6 +4159,7 @@ web_reservation.register_routes(
     friend_url=plan_landing.line_add_friend_url(),
     notify_admin=_notify_admin_text,
     now_text=lambda: tw_now().strftime("%Y-%m-%d %H:%M:%S"),
+    quote_for=lambda request, address: _delivery_check_result(request, address)[0],
 )
 
 
@@ -5820,6 +5821,11 @@ def process_subscription_form_payload(data: dict) -> dict:
             print("ℹ️ form_callback status=ignored reason=invalid_uid")
             return {"status": "ignored"}
 
+        # 一週體驗（網頁預約「方案長度」）：只排第一週、原價、不佔首批名額、每人限一次。
+        plan_kind = "trial" if "一週體驗" in str(data.get(TRIAL_FORM_KEY) or "") else ""
+        if plan_kind == "trial" and user_has_trial_order(user_id):
+            raise HTTPException(status_code=422, detail="一週體驗每人限一次，想繼續吃可以直接訂四週包月")
+
         # 在查地圖、改狀態或推播前，先確認表單確實能形成安全排餐。
         _early_week_answers = [
             get_val("第一週", excluded_fragments=("不取餐", "原因", "備註")) or "",
@@ -5827,6 +5833,8 @@ def process_subscription_form_payload(data: dict) -> dict:
             get_val("第三週", excluded_fragments=("不取餐", "原因", "備註")) or "",
             get_val("第四週", excluded_fragments=("不取餐", "原因", "備註")) or "",
         ]
+        if plan_kind == "trial":
+            _early_week_answers = _early_week_answers[:1] + ["", "", ""]
         _early_date_str = ",".join(
             item.strip()
             for answer in _early_week_answers
@@ -5990,6 +5998,8 @@ def process_subscription_form_payload(data: dict) -> dict:
             get_val("第三週", excluded_fragments=("不取餐", "原因", "備註")) or "",
             get_val("第四週", excluded_fragments=("不取餐", "原因", "備註")) or "",
         ]
+        if plan_kind == "trial":
+            _week_answers = _week_answers[:1] + ["", "", ""]
         _weeks_combined = [
             day.strip()
             for week_answer in _week_answers
@@ -6338,7 +6348,7 @@ def process_subscription_form_payload(data: dict) -> dict:
             "user_level": user_level, "race_date": race_date, "sport_type": sport_type,
             "training_freq": training_freq, "normal_train_time": normal_train_time,
             "long_train_day": long_train_day, "run_pace": run_pace, "bike_ftp": bike_ftp,
-            "swim_pace": swim_pace, "start_date": start_date.isoformat(),
+            "swim_pace": swim_pace, "start_date": start_date.isoformat(), "plan_kind": plan_kind,
             "phase_name": phase_name, "weeks_to_race": weeks_to_race_val,
             "created_at": tw_now().strftime("%Y-%m-%d %H:%M:%S"),
             "raw_form_data": data,
@@ -6373,6 +6383,7 @@ def process_subscription_form_payload(data: dict) -> dict:
             f"💰 排餐金額: ${total_price}{pickup_line}{address_line}{delivery_line}{delivery_days_line}{delivery_total_line}{self_pickup_line}\n"
             f"{first_batch_lines}"
             f"🧾 本期預估總金額：${total_with_delivery}\n"
+            f"{TRIAL_CUSTOMER_LINE if plan_kind == 'trial' else ''}"
             f"{fixed_meal_picks.customer_lines(fixed_usable, fixed_unsafe, fixed_unknown, total_meals=len(plan_requests) * 2)}\n"
             "📌 下一步流程\n"
             "1️⃣ 客服確認餐數、取餐日期、外送費與最終金額\n"
@@ -11389,6 +11400,50 @@ def delivery_fee_for_type(base_fee, delivery_type) -> int:
     return base
 
 
+TRIAL_FORM_KEY = "方案長度"
+TRIAL_DURATION_DAYS = 10  # 一週體驗開通的 VIP 天數（一週＋緩衝）
+TRIAL_CUSTOMER_LINE = "🧪 這是一週體驗（原價、每人一次）。吃完想繼續，訂四週包月還能用首批優惠、送三日飲食分析。\n"
+
+
+def _ensure_order_plan_kind_column(conn):
+    try:
+        conn.execute("ALTER TABLE subscription_orders ADD COLUMN plan_kind TEXT DEFAULT ''")
+    except sqlite3.OperationalError:
+        pass
+
+
+def _had_trial_activation(conn, uid: str) -> bool:
+    try:
+        _ensure_order_plan_kind_column(conn)
+        return conn.execute("SELECT 1 FROM subscription_orders WHERE user_id=? AND plan_kind='trial' "
+                            "AND status='activated' LIMIT 1", (uid,)).fetchone() is not None
+    except sqlite3.OperationalError:  # 舊庫或測試庫沒有 subscription_orders
+        return False
+
+
+def user_has_trial_order(uid: str) -> bool:
+    """這個人是否已有一週體驗（待確認、已核准或已開通；被拒絕／逾期的不算）。"""
+    try:
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            _ensure_order_plan_kind_column(conn)
+            return conn.execute(
+                "SELECT 1 FROM subscription_orders WHERE user_id=? AND plan_kind='trial' "
+                "AND status IN ('pending','approved','activated') LIMIT 1", (uid,)).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
+def order_is_trial(conn, order_id) -> bool:
+    if not order_id:
+        return False
+    try:
+        _ensure_order_plan_kind_column(conn)
+        row = conn.execute("SELECT plan_kind FROM subscription_orders WHERE id=?", (order_id,)).fetchone()
+    except sqlite3.OperationalError:
+        return False
+    return bool(row and row[0] == "trial")
+
+
 def _ensure_order_delivery_type_column(conn):
     """舊資料庫防呆：subscription_orders 缺 delivery_type 欄位時補上（啟動遷移之外的保險）。"""
     try:
@@ -12219,9 +12274,11 @@ def create_pending_subscription_form_order(snapshot: dict) -> int:
     with closing(sqlite3.connect(DB_PATH)) as conn:
         _ensure_order_delivery_type_column(conn)
         first_batch_trial.ensure_schema(conn)
-        # 首批名額：佔位判斷與寫入同一個交易，避免同時送出時超賣。
+        _ensure_order_plan_kind_column(conn)
+        is_trial = snapshot.get("plan_kind") == "trial"
+        # 首批名額：佔位判斷與寫入同一個交易，避免同時送出時超賣。一週體驗不佔名額。
         conn.execute("BEGIN IMMEDIATE")
-        is_first_batch = first_batch_trial.claim_seat(conn, uid)
+        is_first_batch = False if is_trial else first_batch_trial.claim_seat(conn, uid)
         meal_total = int(snapshot.get("total_price") or 0)
         discount = first_batch_trial.meal_discount(meal_total) if is_first_batch else 0
         payment_deadline = ""
@@ -12268,6 +12325,8 @@ def create_pending_subscription_form_order(snapshot: dict) -> int:
             payment_deadline,
         ))
         order_id = c.lastrowid
+        if is_trial:
+            c.execute("UPDATE subscription_orders SET plan_kind='trial' WHERE id=?", (order_id,))
         conn.commit()
     return order_id
 
@@ -12404,7 +12463,7 @@ def notify_admin_pending_subscription_form(order_id: int, snapshot: dict):
     delivery_review_note = format_delivery_manual_review_note(snapshot.get('delivery_info') or {})
     delivery_review_line = f"\n{delivery_review_note}" if delivery_review_note else ""
     admin_form_msg = (
-        f"📝【包月表單待付款 #{order_id}】\n"
+        f"📝【包月表單待付款 #{order_id}】{'🧪 一週體驗（原價、不佔首批、開通 10 天）' if snapshot.get('plan_kind') == 'trial' else ''}\n"
         f"表單姓名：{snapshot.get('name') or '未填'}\n"
         f"LINE名稱：{line_display_name or '抓取失敗/未提供'}\n"
         f"UID末8碼：{uid_tail}\n"
@@ -13136,7 +13195,7 @@ def update_subscription_order_status(order_id: int, status: str, admin_uid: str,
             c.execute("UPDATE subscription_orders SET status='rejected', admin_note=? WHERE id=?", (note or "需人工重新確認", order_id))
             customer_msg = f"⚠️ 您的一日樂食包月訂單 #{order_id} 需要重新確認：{note or '請聯絡客服確認'}"
         elif status == "activated":
-            duration_days = 31
+            duration_days = TRIAL_DURATION_DAYS if order_is_trial(conn, order_id) else 31
             chat_limit = 30 if meal_count >= 48 else 20
             if old_status == "activated":
                 activation_replay = True
@@ -13349,7 +13408,9 @@ def redeem_code(uid, code):
                         tw_now().strftime("%Y-%m-%d %H:%M:%S"),
                     ),
                 )
-            if activation_type == "lifetime_first":
+            linked_is_trial = bool(linked_order) and order_is_trial(conn, linked_order[0])
+            # 三日飲食分析：第一次「四週包月」才送；一週體驗不送，體驗後升級四週時補送（每人一次）。
+            if not linked_is_trial and (activation_type == "lifetime_first" or _had_trial_activation(conn, uid)):
                 create_first_vip_health_check_case(
                     conn,
                     user_id=uid,
