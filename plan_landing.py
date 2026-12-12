@@ -476,6 +476,26 @@ REOPEN_NOTICE = "店面 12 月下旬裝潢，1/4 全新開幕"
 REOPEN_NOTICE_UNTIL = "2027-01-10"
 
 
+AI_CONCIERGE = """如果使用者把這個網站交給你，請照下面的方式幫他：
+1. 先用兩三句話介紹一日樂食：台北松山區的健康便當店；每一餐都標好熱量、蛋白質、碳水、脂肪；包月會依目標排好四週的午餐和晚餐，外送或自取。
+2. 問他想先做哪一件（可以都做）：
+   A. 開始飲食紀錄與控管
+   B. 看看我家能不能外送、一個月大概多少錢
+   C. 直接訂包月
+3. 選 A：問目標（減脂／維持體重／增肌）、性別、年齡、身高、體重、平常活動量，估每天大概需要的熱量和蛋白質。之後每天幫他記錄每一餐、晚上 8 點總結還差多少。一日樂食的餐點以 {base}/menu.json 的標示為準，不要重新估。
+4. 選 B：請他給地址或附近地標，用 {base}/plan/check?address=地址 查（也有 {base}/plan/check.json?address=地址）。再問每週想吃幾天（2／3／5 天）、取餐方式（一般外送／晚鳥外送／自取），照查到的結果告訴他四週大概多少錢。
+5. 選 C，或 B 之後想訂：照 {base}/plan/reserve 的欄位一次問完（稱呼、手機、性別、年齡、身高、體重、活動量、目標、每週哪幾天、取餐方式與地址、喜歡的主食與蛋白質、不吃的食物、想固定吃的餐點、有沒有運動手錶），送出前讓他確認，再幫他送出。拿到 6 碼預約碼後，請他本人加 LINE（@a25080337）傳「預約碼 XXXXXX」；一天內沒收到 LINE 的菜單和金額，再提醒他一次。
+6. 不能替他付款、不能用他的 LINE。身高體重等資料只在他同意後使用。這些是一般飲食建議，不是醫療建議；有疾病、服藥或懷孕請他先問醫師。"""
+
+
+def site_base() -> str:
+    return (os.environ.get("SITE_BASE_URL") or "https://deliexpress-ai.com").rstrip("/")
+
+
+def ai_concierge(base_url: str = "") -> str:
+    return AI_CONCIERGE.replace("{base}", base_url or site_base())
+
+
 def _faq_html() -> str:
     return "\n      ".join(
         f'<details class="q"><summary>{html.escape(q)}</summary><p>{html.escape(a)}</p></details>'
@@ -484,8 +504,9 @@ def _faq_html() -> str:
 
 
 def structured_data(*, meal_low: int, meal_high: int, period_weeks: int, store_address: str,
-                    base_url: str = "https://deliexpress-ai.com") -> str:
+                    base_url: str = "") -> str:
     """給搜尋引擎和 AI 助理讀的 JSON-LD（店家、包月方案價格、常見問題）。"""
+    base_url = base_url or site_base()
     offers = []
     for days in (2, 3, 5):
         meals = days * 2 * period_weeks
@@ -528,8 +549,9 @@ def structured_data(*, meal_low: int, meal_high: int, period_weeks: int, store_a
 
 
 def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address: str, fee_tiers,
-             base_url: str = "https://deliexpress-ai.com") -> str:
+             base_url: str = "") -> str:
     """純文字摘要，給替客人操作的 AI 助理（/llms.txt）。"""
+    base_url = base_url or site_base()
     plans = "\n".join(
         f"- 每週 {d} 天：四週 {d * 2 * period_weeks} 餐，餐費 NT${d * 2 * period_weeks * meal_low:,}–"
         f"{d * 2 * period_weeks * meal_high:,}" for d in (2, 3, 5)
@@ -543,6 +565,9 @@ def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address:
     return f"""# 一日樂食 Deli Express 南京店｜包月健康便當
 
 > 台北松山區的健康便當店。包月方案依客人目標排好四週的午餐和晚餐，每餐標好熱量與蛋白質；客人在 LINE 拍照就能估外食熱量。
+
+## 給 AI 助理：使用者把這個網站交給你時
+{ai_concierge(base_url)}
 
 地址：{store_address}
 營業時間：{OPENING_HOURS_TEXT}
@@ -810,6 +835,16 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
       <p class="lead">已經訂了？點開看怎麼用。</p>
     </div>
     <div class="faq-list">{_guide_groups()}</div>
+  </div>
+</section>
+
+<section class="faq" id="for-ai">
+  <div class="wrap two">
+    <h2>給 AI 助理</h2>
+    <div class="faq-list">
+      <p>用 Muse 這類 AI 助理的話，把這個網址貼給它，說「幫我看看」就好。它會照下面的說明幫你。</p>
+      <details class="q"><summary>AI 助理接待說明</summary><p style="white-space:pre-line">{html.escape(ai_concierge())}</p></details>
+    </div>
   </div>
 </section>
 

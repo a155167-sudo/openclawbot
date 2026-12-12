@@ -3713,6 +3713,7 @@ plan_landing.register_plan_landing_routes(
 
 import web_reservation
 import menu_pages
+import delivery_check
 
 menu_pages.register_routes(app, base_url=(os.environ.get("SITE_BASE_URL") or "https://deliexpress-ai.com").rstrip("/"))
 
@@ -4071,6 +4072,34 @@ def issue_my_menu_link(user_id: str) -> str:
     return f"{PUBLIC_BASE_URL.rstrip('/')}/me/{token}"
 
 
+def _delivery_check_result(request: Request, address: str):
+    address = (address or "").strip()
+    if not address:
+        return None, ""
+    if not delivery_check.valid_address(address):
+        return None, "地址太短或太長，請寫完整一點（120 字以內）。"
+    if not delivery_check.allow(web_reservation.client_key(request)):
+        return None, "查詢太多次了，請稍後再試，或在 LINE 傳「包月方案」估價。"
+    quote = calculate_delivery_quote(address)
+    return delivery_check.estimate(quote, meal_low=SUBSCRIPTION_MEAL_LOW, meal_high=SUBSCRIPTION_MEAL_HIGH,
+                                   period_weeks=SUBSCRIPTION_PERIOD_WEEKS), ""
+
+
+@app.get("/plan/check", response_class=HTMLResponse, include_in_schema=False)
+def plan_delivery_check(request: Request, address: str = ""):
+    result, error = _delivery_check_result(request, address)
+    return HTMLResponse(delivery_check.render(result, address=address, error=error, css=menu_pages.CSS),
+                        headers={"Cache-Control": "no-store"})
+
+
+@app.get("/plan/check.json", include_in_schema=False)
+def plan_delivery_check_json(request: Request, address: str = ""):
+    result, error = _delivery_check_result(request, address)
+    if error or result is None:
+        return JSONResponse({"error": error or "請提供 address"}, status_code=400 if not error.startswith("查詢太多") else 429)
+    return JSONResponse(result, headers={"Cache-Control": "no-store"})
+
+
 def _run_web_reservation_order(reservation: dict, payload: dict) -> None:
     """網頁預約綁定 LINE 後：記下一般外送／晚鳥，再交給包月表單同一支程式建立待確認訂單。"""
     code, uid = reservation["code"], payload[web_reservation.UID_FORM_TITLE]
@@ -4086,6 +4115,14 @@ def _run_web_reservation_order(reservation: dict, payload: dict) -> None:
         web_reservation.record_result(DB_PATH, code, status=status or "processed",
                                       order_id=result.get("order_id"), result=str(result.get("reason") or ""))
         print(f"✅ web_reservation code={code} status={status} order_id={result.get('order_id')}")
+        if answers.get("watch") == "有" and status == "pending":
+            try:
+                line_bot_api.push_message(uid, TextSendMessage(text=(
+                    "🏃 你說有在用運動手錶：開通後可以把訓練紀錄接進來，週課表和每天該吃多少會照你實際的運動量調整。\n"
+                    "開通後傳「我的菜單連結」，頁面上有「連結運動資料」；不會設定的話，把 deliexpress-ai.com/plan 的"
+                    "「運動的人」設定說明貼給你的 AI 助理，它會帶你做（密碼請自己輸入）。")))
+            except Exception:
+                pass
     except HTTPException as exc:
         detail = str(exc.detail)
         web_reservation.record_result(DB_PATH, code, status="failed", result=detail)
