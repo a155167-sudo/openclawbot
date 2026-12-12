@@ -69,3 +69,11 @@ def test_reservation_watch_question():
     data, _ = wr.validate({**GOOD, "watch": "亂填"})
     assert data["watch"] == ""
     assert 'name="watch"' in wr.render_form(meal_low=140, meal_high=220, period_weeks=4)
+
+
+def test_fee_tiers_text_and_ai_note():
+    tiers = ((1000, 30, ""), (1500, 35, ""), (3000, 60, ""))
+    assert dc.fee_tiers_text(tiers) == "1 公里內 $30、1–1.5 公里 $35、1.5–3 公里 $60；超過 3 公里不外送（這是一日樂食唯一的運費表）"
+    page = plan_landing.render_page(status={"enabled": False}, meal_low=140, meal_high=220, period_weeks=4,
+                                    fee_tiers=tiers, store_address="x", today="2026-12-13")
+    assert "只有上表這 3 級" in page
