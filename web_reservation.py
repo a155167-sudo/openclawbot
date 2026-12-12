@@ -31,6 +31,8 @@ PICKUP_OPTIONS = ("一般外送", "晚鳥外送", "到店自取")
 DELIVERY_PICKUPS = {"一般外送", "晚鳥外送"}
 GENDERS = ("女", "男")
 WATCH_OPTIONS = ("有", "沒有")
+PLAN_OPTIONS = ("四週包月", "一週體驗")
+TRIAL_FORM_KEY = "方案長度"
 GOALS = ("減脂", "維持體重", "增肌")
 ACTIVITIES = ("久坐（幾乎不運動）", "輕度（每週運動 1–3 天）", "中度（每週運動 3–5 天）", "高度（每週運動 6–7 天）")
 STAPLES = ("都不挑食", "飯食（十穀飯）", "原型（地瓜、南瓜）", "低碳（白菜）", "麵", "沙拉")
@@ -113,7 +115,9 @@ def validate(form) -> tuple[dict, dict]:
     """回傳 (乾淨的資料, 錯誤訊息)。錯誤訊息的 key 是欄位名。form 可以是 dict 或 FormData。"""
     get = lambda k: str(form.get(k) or "").strip()  # noqa: E731
     data = {k: get(k) for k in ("name", "phone", "pickup", "address", "avoid", "note", "gender",
-                                "age", "height", "weight", "activity", "goal", "picks", "watch")}
+                                "age", "height", "weight", "activity", "goal", "picks", "watch", "plan")}
+    if data["plan"] not in PLAN_OPTIONS:
+        data["plan"] = "四週包月"
     if data["watch"] not in WATCH_OPTIONS:
         data["watch"] = ""
     errors: dict[str, str] = {}
@@ -158,7 +162,7 @@ def validate(form) -> tuple[dict, dict]:
     if not proteins:
         errors["protein"] = "請至少選一種喜歡的蛋白質"
     data.update(staple=staples, protein=proteins)
-    picks, bad = parse_picks(data["picks"])
+    picks, bad = parse_picks(" ".join([data["picks"], *_many(form, "pick")]))
     if bad:
         errors["picks"] = f"菜單沒有：{'、'.join(bad[:5])}。品名是「蛋白質＋餐盒」，例如雞肉低碳、豬肉便當"
     data["pick_list"] = picks
@@ -173,14 +177,15 @@ def validate(form) -> tuple[dict, dict]:
 def to_form_payload(answers: dict, uid: str) -> dict:
     """把網頁答案轉成跟 LINE 包月表單（Google Form）一樣的格式，交給同一支程式處理。"""
     days = list(answers["days"])
+    trial = answers.get("plan") == "一週體驗"
     payload = {
         UID_FORM_TITLE: uid,
         "您的稱呼 (姓名或暱稱)": answers["name"],
         "本期取餐方式": "外送" if answers["pickup"] in DELIVERY_PICKUPS else "自取",
         "第一週想取餐的日期": days,
-        "第二週想取餐的日期": days,
-        "第三週想取餐的日期": days,
-        "第四週想取餐的日期": days,
+        "第二週想取餐的日期": [] if trial else days,
+        "第三週想取餐的日期": [] if trial else days,
+        "第四週想取餐的日期": [] if trial else days,
         "您的主食選擇（可複選）": list(answers["staple"]),
         "您最喜歡的蛋白質是？（可複選）": list(answers["protein"]),
         "目標": answers["goal"],
@@ -190,6 +195,8 @@ def to_form_payload(answers: dict, uid: str) -> dict:
         "體重": f"{answers['weight']:g}",
         "活動量": answers["activity"],
     }
+    if trial:
+        payload[TRIAL_FORM_KEY] = "一週體驗"
     if answers.get("address"):
         payload["本期外送地址"] = answers["address"]
     if answers.get("avoid"):
@@ -199,13 +206,17 @@ def to_form_payload(answers: dict, uid: str) -> dict:
     return payload
 
 
+def plan_weeks(plan: str, period_weeks: int) -> int:
+    return 1 if plan == "一週體驗" else period_weeks
+
+
 def _new_code() -> str:
     return "".join(secrets.choice(CODE_ALPHABET) for _ in range(CODE_LEN))
 
 
 def _answers(data: dict) -> dict:
     keys = ("name", "pickup", "address", "avoid", "gender", "age", "height", "weight", "activity",
-            "goal", "days", "staple", "protein", "pick_list", "watch")
+            "goal", "days", "staple", "protein", "pick_list", "watch", "plan")
     return {k: data.get(k, "") for k in keys}
 
 
@@ -294,7 +305,8 @@ def admin_message(code: str, data: dict, *, meals: int, low: int, high: int) -> 
         f"🌐【網頁預約 {code}】",
         f"稱呼：{data['name']}",
         f"手機：{data['phone']}",
-        f"每週 {'、'.join(data['days'])}（四週 {meals} 餐，餐費約 ${low:,}～${high:,}）",
+        f"方案：{data.get('plan') or '四週包月'}",
+        f"每週 {'、'.join(data['days'])}（共 {meals} 餐，餐費約 ${low:,}～${high:,}）",
         f"取餐：{data['pickup']}",
     ]
     if data["address"]:
@@ -367,6 +379,9 @@ button, .btn { font:inherit; font-weight:900; font-size:18px; background:var(--c
 .hp { position:absolute; left:-9999px; width:1px; height:1px; overflow:hidden; }
 ol { padding-left:1.3em; margin:8px 0 0; }
 hr { border:0; border-top:2px dashed #E5DECF; margin:6px 0; }
+.grid { border-collapse:collapse; font-size:14px; }
+.grid th, .grid td { padding:4px 6px; text-align:center; border-bottom:1px solid #F0EBDD; white-space:nowrap; }
+.grid input { width:22px; height:22px; accent-color:var(--char); }
 @media (max-width:420px) { .row3 { grid-template-columns:1fr; } }
 """
 
@@ -394,8 +409,50 @@ def _choices(kind: str, name: str, options, selected, descs=None, required=False
     )
 
 
+def _picks_grid(selected) -> str:
+    chosen = set(selected or [])
+    head = "".join(f"<th>{html.escape(c)}</th>" for c in PICK_COLS)
+    rows = "".join(
+        f"<tr><th>{html.escape(r)}</th>" + "".join(
+            f'<td><input type="checkbox" name="pick" value="{html.escape(r + c, quote=True)}" '
+            f'aria-label="{html.escape(r + c, quote=True)}"{" checked" if r + c in chosen else ""}></td>'
+            for c in PICK_COLS) + "</tr>"
+        for r in PICK_ROWS)
+    return f'<div style="overflow-x:auto"><table class="grid"><thead><tr><th></th>{head}</tr></thead><tbody>{rows}</tbody></table></div>'
+
+
+def quote_box(quote: dict | None, *, plan: str, days: list, pickup: str) -> str:
+    """「先看價格」的結果；quote 是 delivery_check.estimate 的結果（自取時可以是 None）。"""
+    if not days:
+        return ""
+    n = len(days)
+    if quote is not None and pickup in DELIVERY_PICKUPS:
+        if not quote.get("found"):
+            return '<div class="box" id="price"><b>找不到這個地址</b>，請寫完整一點再按一次「先看價格」。</div>'
+        if not quote.get("delivery_available"):
+            return ('<div class="box" id="price"><b>這個地址超過外送範圍</b>（約 '
+                    f'{html.escape(quote.get("distance_text") or "")}），可以改成到店自取。</div>')
+    weeks = plan_weeks(plan, 4)
+    meals = n * 2 * weeks
+    trips = n * weeks
+    fee = 0
+    if pickup in DELIVERY_PICKUPS and quote:
+        fee = int(quote.get("late_bird_fee_per_trip") if pickup == "晚鳥外送" else quote.get("fee_per_trip") or 0)
+    low, high = meals * 140, meals * 220
+    if quote and quote.get("plans"):
+        row = next((p for p in quote["plans"] if p["days_per_week"] == n), None)
+        if row and weeks == 4:
+            low, high = row["meal_low"], row["meal_high"]
+    fee_line = f"＋運費 ${fee} × {trips} 趟 = ${fee * trips:,}" if fee else ("自取免運" if pickup == "到店自取" else "")
+    first_batch = "" if plan == "一週體驗" else "<br>首批新客第一期餐費再打 9 折。"
+    return f"""<div class="box" id="price"><b>{html.escape(plan)}・每週 {n} 天・{html.escape(pickup)}</b><br>
+餐費 {meals} 餐 ${low:,}～${high:,}（一餐依菜色 $140～220）{('<br>' + fee_line) if fee_line else ''}<br>
+<b>合計約 ${low + fee * trips:,}～${high + fee * trips:,}</b>{first_batch}
+<br><span class="hint">實際金額依排到的菜色，送出後在 LINE 會看到確切數字。</span></div>"""
+
+
 def render_form(*, values=None, errors: dict | None = None, meal_low: int, meal_high: int,
-                period_weeks: int, notice: str = "") -> str:
+                period_weeks: int, notice: str = "", price_html: str = "") -> str:
     values = values or {}
     errors = errors or {}
     one = lambda k: str(values.get(k) or "")  # noqa: E731
@@ -403,23 +460,31 @@ def render_form(*, values=None, errors: dict | None = None, meal_low: int, meal_
     v = lambda k: html.escape(one(k), quote=True)  # noqa: E731
     e = lambda k: f'<p class="err">{html.escape(errors[k])}</p>' if k in errors else ""  # noqa: E731
     pickup_desc = {"一般外送": "約 11:30–12:00 送達", "晚鳥外送": "13:00–14:00，運費半價", "到店自取": "免運"}
+    plan_desc = {"四週包月": "首批新客第一期 9 折、送三日飲食分析", "一週體驗": "原價、每人一次，先吃吃看"}
     notice_html = f'<p class="err" role="alert">{html.escape(notice)}</p>' if notice else ""
-    meals = lambda d: d * 2 * period_weeks  # noqa: E731
-    price_hint = "、".join(f"每週 {d} 天約 ${meals(d) * meal_low:,}～${meals(d) * meal_high:,}" for d in (2, 3, 5))
+    plan_value = one("plan") or "四週包月"
+    price_hint = "、".join(f"每週 {d} 天約 ${d * 2 * period_weeks * meal_low:,}～${d * 2 * period_weeks * meal_high:,}"
+                           for d in (2, 3, 5))
     body = f"""
-<p>一次填完就好。送出後拿到 6 碼預約碼，到一日樂食 LINE 傳碼，就會收到排好的菜單和金額，<b>確認後才需要匯款</b>，現在送出不用付錢。</p>
-<p class="hint">一餐 ${meal_low}～${meal_high}，依菜色不同；每期 {period_weeks} 週，每天午餐＋晚餐一起送。四週餐費：{price_hint}；外送另計運費。</p>
+<p>先選怎麼吃、按「先看價格」看大概多少錢；想訂再往下填。送出後拿到 6 碼預約碼，到一日樂食 LINE 傳碼，就會收到排好的菜單和確切金額，<b>確認後才需要匯款</b>。</p>
 {notice_html}
-<form method="post" action="/plan/reserve" novalidate>
+<form method="post" action="/plan/reserve#price" novalidate>
   <div class="hp" aria-hidden="true"><label>網站<input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
-  <h2>聯絡方式</h2>
-  <div><label class="f" for="name">稱呼</label>
-    <input type="text" id="name" name="name" value="{v('name')}" maxlength="{LIMITS['name']}" autocomplete="name" required>{e('name')}</div>
-  <div><label class="f" for="phone">手機</label>
-    <input type="tel" id="phone" name="phone" value="{v('phone')}" maxlength="{LIMITS['phone']}" autocomplete="tel" inputmode="tel" placeholder="0912345678" required>{e('phone')}</div>
+  <h2>1. 怎麼吃、多少錢</h2>
+  <fieldset><legend>方案</legend><div class="opts">{_choices("radio", "plan", PLAN_OPTIONS, plan_value, plan_desc)}</div></fieldset>
+  <p class="hint">一餐 ${meal_low}～${meal_high}，依菜色不同。四週餐費：{price_hint}；一週體驗是四分之一。外送另計運費。</p>
+  <fieldset><legend>每週哪幾天吃（每天午餐＋晚餐）</legend>
+    <div class="opts">{_choices("checkbox", "days", WEEKDAYS, many("days"))}</div>{e('days')}
+    <p class="hint">週六不外送，只能自取。之後臨時不吃，可以在 LINE 改期到別天。</p></fieldset>
+  <fieldset><legend>取餐方式</legend><div class="opts">{_choices("radio", "pickup", PICKUP_OPTIONS, one("pickup"), pickup_desc, required=True)}</div>{e('pickup')}
+    <p class="hint">午晚兩個便當一起送；晚餐請冷藏，吃前連餐盒微波即可。外送範圍 3 公里內，運費依距離 $30～$60／趟。</p></fieldset>
+  <div><label class="f" for="address">外送地址（自取免填）</label>
+    <input type="text" id="address" name="address" value="{v('address')}" maxlength="{LIMITS['address']}" autocomplete="street-address">{e('address')}</div>
+  <div><button type="submit" name="action" value="quote" formnovalidate>先看價格</button></div>
+  {price_html}
   <hr>
-  <h2>算熱量用的資料</h2>
-  <p class="hint">只用來算你一天需要的熱量和蛋白質、排餐。</p>
+  <h2>2. 算熱量用的資料</h2>
+  <p class="hint">只用來算你一天需要的熱量和蛋白質、排餐；不會給其他人，也不會用在廣告。</p>
   <fieldset><legend>性別</legend><div class="opts">{_choices("radio", "gender", GENDERS, one("gender"), required=True)}</div>{e('gender')}</fieldset>
   <div class="row3">
     <div><label class="f" for="age">年齡</label><input type="number" id="age" name="age" value="{v('age')}" inputmode="numeric" min="12" max="100" required>{e('age')}</div>
@@ -429,29 +494,27 @@ def render_form(*, values=None, errors: dict | None = None, meal_low: int, meal_
   <fieldset><legend>平常活動量</legend><div class="opts">{_choices("radio", "activity", ACTIVITIES, one("activity"), required=True)}</div>{e('activity')}</fieldset>
   <fieldset><legend>目標</legend><div class="opts">{_choices("radio", "goal", GOALS, one("goal"), required=True)}</div>{e('goal')}</fieldset>
   <hr>
-  <h2>怎麼吃</h2>
-  <fieldset><legend>每週哪幾天吃（每天午餐＋晚餐，四週都一樣）</legend>
-    <div class="opts">{_choices("checkbox", "days", WEEKDAYS, many("days"))}</div>{e('days')}
-    <p class="hint">週六不外送，只能自取。某一週要調整，之後在 LINE 跟客服說就好。</p></fieldset>
-  <fieldset><legend>取餐方式</legend><div class="opts">{_choices("radio", "pickup", PICKUP_OPTIONS, one("pickup"), pickup_desc, required=True)}</div>{e('pickup')}
-    <p class="hint">外送範圍 3 公里內，運費依距離 $30～$60／趟。</p></fieldset>
-  <div><label class="f" for="address">外送地址（自取免填）</label>
-    <input type="text" id="address" name="address" value="{v('address')}" maxlength="{LIMITS['address']}" autocomplete="street-address">{e('address')}</div>
+  <h2>3. 口味</h2>
   <fieldset><legend>喜歡的主食（可複選）</legend><div class="opts">{_choices("checkbox", "staple", STAPLES, many("staple"))}</div>{e('staple')}</fieldset>
   <fieldset><legend>喜歡的蛋白質（可複選）</legend><div class="opts">{_choices("checkbox", "protein", PROTEINS, many("protein"))}</div>{e('protein')}</fieldset>
   <div><label class="f" for="avoid">不吃的食物（選填）</label>
-    <input type="text" id="avoid" name="avoid" value="{v('avoid')}" maxlength="{LIMITS['avoid']}" placeholder="例如：牛肉、香菜">{e('avoid')}
-    <p class="hint">排餐會避開。</p></div>
-  <div><label class="f" for="picks">想固定吃的餐點（選填）</label>
-    <input type="text" id="picks" name="picks" value="{v('picks')}" maxlength="{LIMITS['picks']}" placeholder="例如：雞肉低碳、豬肉便當">{e('picks')}
-    <p class="hint">品名＝蛋白質（{'、'.join(PICK_ROWS)}）＋餐盒（{'、'.join(PICK_COLS)}）。寫 2 樣以上會輪流排；只寫 1 樣，每天午餐固定這道、晚餐自動搭配；不寫就由系統配。</p></div>
+    <input type="text" id="avoid" name="avoid" value="{v('avoid')}" maxlength="{LIMITS['avoid']}" placeholder="例如：牛肉、香菜">{e('avoid')}</div>
+  <fieldset><legend>想固定吃的餐點（選填，可複選）</legend>
+    {_picks_grid(many("pick") + parse_picks(one("picks"))[0])}{e('picks')}
+    <p class="hint">勾 2 樣以上會輪流排；只勾 1 樣，每天午餐固定這道、晚餐自動搭配；不勾就由系統配。</p></fieldset>
   <fieldset><legend>有在用運動手錶或 Strava 嗎？（選填）</legend><div class="opts">{_choices("radio", "watch", WATCH_OPTIONS, one("watch"))}</div>
     <p class="hint">有的話，開通後可以把訓練紀錄接進來，週課表和每天該吃多少會照實際運動量調整。</p></fieldset>
+  <hr>
+  <h2>4. 聯絡方式</h2>
+  <div><label class="f" for="name">稱呼</label>
+    <input type="text" id="name" name="name" value="{v('name')}" maxlength="{LIMITS['name']}" autocomplete="name" required>{e('name')}</div>
+  <div><label class="f" for="phone">手機</label>
+    <input type="tel" id="phone" name="phone" value="{v('phone')}" maxlength="{LIMITS['phone']}" autocomplete="tel" inputmode="tel" placeholder="0912345678" required>{e('phone')}</div>
   <div><label class="f" for="note">備註（選填）</label>
     <textarea id="note" name="note" maxlength="{LIMITS['note']}">{v('note')}</textarea>{e('note')}</div>
   <div><label class="agree"><input type="checkbox" name="agree" value="1"{" checked" if values.get("agree") else ""} required>
     <span>我同意一日樂食用這些資料計算熱量、排餐，並用 LINE 或電話聯絡我確認訂單。</span></label>{e('agree')}</div>
-  <div><button type="submit">送出預約</button></div>
+  <div><button type="submit" name="action" value="submit">送出預約</button></div>
 </form>"""
     return _page("網頁預約包月", body)
 
@@ -461,7 +524,7 @@ def render_done(*, code: str, summary: str, meals: int, low: int, high: int, bin
 <div class="box">
   <p>你的預約碼</p>
   <p class="code">{html.escape(code)}</p>
-  <p>{html.escape(summary)}<br>四週 {meals} 餐・餐費約 ${low:,}～${high:,}（外送另計運費）</p>
+  <p>{html.escape(summary)}<br>共 {meals} 餐・餐費約 ${low:,}～${high:,}（外送另計運費）</p>
 </div>
 <h2 style="margin-top:28px">最後一步：到 LINE 傳預約碼</h2>
 <ol>
@@ -475,17 +538,20 @@ def render_done(*, code: str, summary: str, meals: int, low: int, high: int, bin
     return _page("預約好了", body)
 
 
-def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url: str, notify_admin, now_text):
-    """notify_admin(text) 推播給管理員；now_text() 回傳台灣時間字串。"""
+def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url: str, notify_admin, now_text,
+                    quote_for=None):
+    """notify_admin(text) 推播給管理員；now_text() 回傳台灣時間字串；
+    quote_for(request, address) 回傳 delivery_check.estimate 的結果（或 None）。"""
 
     def _ctx():
         ctx = page_context()
         return ctx["meal_low"], ctx["meal_high"], ctx["period_weeks"]
 
     @app.get("/plan/reserve", response_class=HTMLResponse, include_in_schema=False)
-    def reserve_form():
+    def reserve_form(plan: str = ""):
         low, high, weeks = _ctx()
-        return HTMLResponse(render_form(meal_low=low, meal_high=high, period_weeks=weeks),
+        values = {"plan": plan} if plan in PLAN_OPTIONS else None
+        return HTMLResponse(render_form(values=values, meal_low=low, meal_high=high, period_weeks=weeks),
                             headers={"Cache-Control": "no-cache"})
 
     @app.post("/plan/reserve", response_class=HTMLResponse, include_in_schema=False)
@@ -494,6 +560,25 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
         form = await request.form()
         if form.get("website"):  # 機器人才會填隱藏欄位
             return RedirectResponse("/plan", status_code=303)
+        plan = str(form.get("plan") or "四週包月")
+        days = [d for d in WEEKDAYS if d in _many(form, "days")]
+        pickup = str(form.get("pickup") or "")
+        if form.get("action") == "quote":
+            errors = {}
+            if not days:
+                errors["days"] = "請勾每週要吃的日子"
+            if pickup not in PICKUP_OPTIONS:
+                errors["pickup"] = "請選取餐方式"
+            address = str(form.get("address") or "").strip()
+            if pickup in DELIVERY_PICKUPS and not address:
+                errors["address"] = "外送請填地址"
+            quote = None
+            if not errors and pickup in DELIVERY_PICKUPS and quote_for is not None:
+                quote = quote_for(request, address)
+            price = "" if errors else quote_box(quote, plan=plan, days=days, pickup=pickup)
+            return HTMLResponse(render_form(values=form, errors=errors, meal_low=low, meal_high=high,
+                                            period_weeks=weeks, price_html=price),
+                                headers={"Cache-Control": "no-store"})
         data, errors = validate(form)
         if errors:
             return HTMLResponse(render_form(values=form, errors=errors, meal_low=low, meal_high=high,
@@ -506,7 +591,7 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
                                 status_code=429)
         with closing(sqlite3.connect(db_path_getter(), timeout=10)) as conn:
             code = create(conn, data, now=now_text(), client_hash=client)
-        meals = len(data["days"]) * 2 * weeks
+        meals = len(data["days"]) * 2 * plan_weeks(data["plan"], weeks)
         try:
             notify_admin(admin_message(code, data, meals=meals, low=meals * low, high=meals * high))
         except Exception as exc:  # 通知失敗不影響客人拿到預約碼
@@ -526,11 +611,13 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
         if row is None:
             return RedirectResponse("/plan/reserve", status_code=303)
         try:
-            days = json.loads(row[2] or "{}").get("days") or []
+            answers = json.loads(row[2] or "{}")
         except ValueError:
-            days = []
-        summary = f"每週 {'、'.join(days) if days else str(row[0]) + ' 天'}・{row[1]}"
-        meals = row[0] * 2 * weeks
+            answers = {}
+        days = answers.get("days") or []
+        plan = answers.get("plan") or "四週包月"
+        summary = f"{plan}・每週 {'、'.join(days) if days else str(row[0]) + ' 天'}・{row[1]}"
+        meals = row[0] * 2 * plan_weeks(plan, weeks)
         return HTMLResponse(render_done(code=code, summary=summary, meals=meals, low=meals * low, high=meals * high,
                                         bind_url=line_bind_url(oa_id, code), friend_url=friend_url),
                             headers={"Cache-Control": "no-store"})

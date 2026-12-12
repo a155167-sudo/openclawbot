@@ -32,6 +32,7 @@ _COLUMNS = (
     ("payment_deadline", "TEXT DEFAULT ''"),
     ("payment_reminded_at", "TEXT DEFAULT ''"),
     ("expired_at", "TEXT DEFAULT ''"),
+    ("plan_kind", "TEXT DEFAULT ''"),  # 'trial'＝一週體驗：不佔名額，開通也不算「開通過」
 )
 
 
@@ -91,7 +92,8 @@ def format_deadline(deadline_text: str) -> str:
 
 def _has_activated_order(conn, uid: str) -> bool:
     return conn.execute(
-        "SELECT 1 FROM subscription_orders WHERE user_id=? AND status='activated' LIMIT 1",
+        "SELECT 1 FROM subscription_orders WHERE user_id=? AND status='activated' "
+        "AND COALESCE(plan_kind,'')!='trial' LIMIT 1",
         (uid,),
     ).fetchone() is not None
 
