@@ -30,6 +30,7 @@ WEEKDAYS = ("週一", "週二", "週三", "週四", "週五", "週六")
 PICKUP_OPTIONS = ("一般外送", "晚鳥外送", "到店自取")
 DELIVERY_PICKUPS = {"一般外送", "晚鳥外送"}
 GENDERS = ("女", "男")
+WATCH_OPTIONS = ("有", "沒有")
 GOALS = ("減脂", "維持體重", "增肌")
 ACTIVITIES = ("久坐（幾乎不運動）", "輕度（每週運動 1–3 天）", "中度（每週運動 3–5 天）", "高度（每週運動 6–7 天）")
 STAPLES = ("都不挑食", "飯食（十穀飯）", "原型（地瓜、南瓜）", "低碳（白菜）", "麵", "沙拉")
@@ -112,7 +113,9 @@ def validate(form) -> tuple[dict, dict]:
     """回傳 (乾淨的資料, 錯誤訊息)。錯誤訊息的 key 是欄位名。form 可以是 dict 或 FormData。"""
     get = lambda k: str(form.get(k) or "").strip()  # noqa: E731
     data = {k: get(k) for k in ("name", "phone", "pickup", "address", "avoid", "note", "gender",
-                                "age", "height", "weight", "activity", "goal", "picks")}
+                                "age", "height", "weight", "activity", "goal", "picks", "watch")}
+    if data["watch"] not in WATCH_OPTIONS:
+        data["watch"] = ""
     errors: dict[str, str] = {}
     if not data["name"]:
         errors["name"] = "請填稱呼"
@@ -202,8 +205,8 @@ def _new_code() -> str:
 
 def _answers(data: dict) -> dict:
     keys = ("name", "pickup", "address", "avoid", "gender", "age", "height", "weight", "activity",
-            "goal", "days", "staple", "protein", "pick_list")
-    return {k: data[k] for k in keys}
+            "goal", "days", "staple", "protein", "pick_list", "watch")
+    return {k: data.get(k, "") for k in keys}
 
 
 def create(conn: sqlite3.Connection, data: dict, *, now: str, client_hash: str = "") -> str:
@@ -442,6 +445,8 @@ def render_form(*, values=None, errors: dict | None = None, meal_low: int, meal_
   <div><label class="f" for="picks">想固定吃的餐點（選填）</label>
     <input type="text" id="picks" name="picks" value="{v('picks')}" maxlength="{LIMITS['picks']}" placeholder="例如：雞肉低碳、豬肉便當">{e('picks')}
     <p class="hint">品名＝蛋白質（{'、'.join(PICK_ROWS)}）＋餐盒（{'、'.join(PICK_COLS)}）。寫 2 樣以上會輪流排；只寫 1 樣，每天午餐固定這道、晚餐自動搭配；不寫就由系統配。</p></div>
+  <fieldset><legend>有在用運動手錶或 Strava 嗎？（選填）</legend><div class="opts">{_choices("radio", "watch", WATCH_OPTIONS, one("watch"))}</div>
+    <p class="hint">有的話，開通後可以把訓練紀錄接進來，週課表和每天該吃多少會照實際運動量調整。</p></fieldset>
   <div><label class="f" for="note">備註（選填）</label>
     <textarea id="note" name="note" maxlength="{LIMITS['note']}">{v('note')}</textarea>{e('note')}</div>
   <div><label class="agree"><input type="checkbox" name="agree" value="1"{" checked" if values.get("agree") else ""} required>
