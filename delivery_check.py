@@ -34,7 +34,17 @@ def valid_address(address: str) -> bool:
     return 4 <= len(address) <= 120
 
 
-def estimate(quote: dict, *, meal_low: int, meal_high: int, period_weeks: int) -> dict:
+def fee_tiers_text(fee_tiers) -> str:
+    if not fee_tiers:
+        return ""
+    parts, prev = [], 0
+    for max_m, fee, _zone in fee_tiers:
+        parts.append(f"{prev / 1000:g}–{max_m / 1000:g} 公里 ${fee}" if prev else f"{max_m / 1000:g} 公里內 ${fee}")
+        prev = max_m
+    return "、".join(parts) + f"；超過 {prev / 1000:g} 公里不外送（這是一日樂食唯一的運費表）"
+
+
+def estimate(quote: dict, *, meal_low: int, meal_high: int, period_weeks: int, fee_tiers=()) -> dict:
     """依估價結果算四週金額區間。"""
     base_fee = int(quote.get("delivery_fee") or 0) if quote.get("delivery_available") else None
     late_fee = math.ceil(base_fee / 2) if base_fee is not None else None
@@ -58,6 +68,7 @@ def estimate(quote: dict, *, meal_low: int, meal_high: int, period_weeks: int) -
         "fee_per_trip": base_fee,
         "late_bird_fee_per_trip": late_fee,
         "plans": plans,
+        "fee_tiers": fee_tiers_text(fee_tiers),
         "note": "金額＝四週餐費（一餐 ${}–{}，依菜色）＋運費（一天一趟，午晚兩餐一起送）。"
                 "外送一般約 11:30–12:00 送達、晚鳥 13:00–14:00（運費半價）；週六不外送；自取免運。"
                 "順路的話每趟可能再折 $10，報名時才會算。首批新客第一期餐費 9 折。".format(meal_low, meal_high),

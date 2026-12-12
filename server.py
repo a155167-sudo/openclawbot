@@ -4082,7 +4082,7 @@ def _delivery_check_result(request: Request, address: str):
         return None, "查詢太多次了，請稍後再試，或在 LINE 傳「包月方案」估價。"
     quote = calculate_delivery_quote(address)
     return delivery_check.estimate(quote, meal_low=SUBSCRIPTION_MEAL_LOW, meal_high=SUBSCRIPTION_MEAL_HIGH,
-                                   period_weeks=SUBSCRIPTION_PERIOD_WEEKS), ""
+                                   period_weeks=SUBSCRIPTION_PERIOD_WEEKS, fee_tiers=DELIVERY_FEE_TIERS), ""
 
 
 @app.get("/plan/check", response_class=HTMLResponse, include_in_schema=False)
