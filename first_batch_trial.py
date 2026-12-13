@@ -63,6 +63,14 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
                 pass
 
 
+def seats_text(left: int, limit: int) -> str:
+    """給客人看的名額字樣：還沒有人佔位時只寫「限 N 名」，不顯示「剩 N 名」（看起來像沒人買）。"""
+    left, limit = int(left or 0), int(limit or 0)
+    if limit > 0 and left >= limit:
+        return f"限 {limit} 名"
+    return f"目前剩 {left} 名"
+
+
 def meal_discount(meal_total: int) -> int:
     meal_total = max(0, int(meal_total or 0))
     return meal_total * DISCOUNT_PERCENT_OFF // 100

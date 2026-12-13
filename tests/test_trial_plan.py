@@ -139,3 +139,14 @@ def test_form_pipeline_trial_end_to_end(tmp_path, monkeypatch):
     assert kind == "trial" and fb == 0 and meals == 6
     texts = [getattr(m, "text", "") for _u, m in pushes]
     assert any("一週體驗" in t for t in texts)
+
+
+def test_seats_hidden_until_someone_buys_and_refund_faq():
+    assert fbt.seats_text(15, 15) == "限 15 名" and fbt.seats_text(12, 15) == "目前剩 12 名"
+    kw = dict(meal_low=140, meal_high=220, period_weeks=4, fee_tiers=((1000, 30, ""), (1500, 35, "")),
+              store_address="x", today="2026-12-13")
+    empty = plan_landing.render_page(status={"enabled": True, "limit": 15, "taken": 0, "left": 15}, **kw)
+    assert "限量 15 名" in empty and "還剩" not in empty
+    some = plan_landing.render_page(status={"enabled": True, "limit": 15, "taken": 2, "left": 13}, **kw)
+    assert "還剩 <b>13</b> 名" in some
+    assert "全額退款" in empty and "暫停" in empty and "換外送地址" in empty
