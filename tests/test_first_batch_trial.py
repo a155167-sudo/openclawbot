@@ -142,7 +142,7 @@ def test_estimate_shows_discount_without_claiming(db):
         offer = fbt.offer_for(c, "U9")
     server.apply_first_batch_to_estimate(est, offer)
     assert est["meal_low_total"] == 2700 and est["quote_high_total"] == 4000
-    assert "剩 3 名" in server.format_first_batch_estimate_line(est)
+    assert "限 3 名" in server.format_first_batch_estimate_line(est)
     assert _rows(path) == []
 
 

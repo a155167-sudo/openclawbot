@@ -11690,7 +11690,7 @@ def format_first_batch_estimate_line(est: dict) -> str:
         low, high = est.get("first_batch_discount_low", 0), est.get("first_batch_discount_high", 0)
         saved = f"${low:,}" if low == high else f"${low:,}～${high:,}"
         return (f"🎟 {FIRST_BATCH_TITLE}：餐費已打 9 折（省 {saved}），"
-                f"目前剩 {est.get('first_batch_seats_left', 0)} 名")
+                f"{first_batch_trial.seats_text(est.get('first_batch_seats_left', 0), est.get('first_batch_limit', 0))}")
     if est.get("first_batch_full"):
         return f"🎟 {FIRST_BATCH_TITLE} {est.get('first_batch_limit', 0)} 名已額滿，以下為原價"
     return ""
@@ -11737,7 +11737,7 @@ def _first_batch_intro_contents(offer: dict) -> list:
     if not offer.get("enabled") or not offer.get("eligible"):
         return []
     if offer.get("applies"):
-        sub = "首期餐費 9 折" + ("｜你的名額已保留" if offer.get("holds_seat") else f"｜目前剩 {offer.get('seats_left', 0)} 名")
+        sub = "首期餐費 9 折" + ("｜你的名額已保留" if offer.get("holds_seat") else "｜" + first_batch_trial.seats_text(offer.get('seats_left', 0), offer.get('limit', 0)))
         return [{"type": "box", "layout": "vertical", "margin": "lg", "paddingAll": "12px",
                  "backgroundColor": "#D96B2B", "cornerRadius": "12px", "contents": [
                      {"type": "text", "text": f"🎟 {FIRST_BATCH_TITLE}｜限量 {offer.get('limit', 0)} 名",
@@ -11767,7 +11767,7 @@ def build_subscription_intro_text(uid: str) -> str:
     if offer.get("enabled") and offer.get("eligible"):
         if offer.get("applies"):
             first_batch = (f"🎟 {FIRST_BATCH_TITLE}｜限量 {offer['limit']} 名\n"
-                           f"首期餐費 9 折，目前剩 {offer['seats_left']} 名\n\n")
+                           f"首期餐費 9 折，{first_batch_trial.seats_text(offer['seats_left'], offer['limit'])}\n\n")
         else:
             first_batch = f"🎟 {FIRST_BATCH_TITLE} {offer['limit']} 名已額滿，感謝支持！\n\n"
     return (

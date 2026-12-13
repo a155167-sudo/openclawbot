@@ -67,6 +67,14 @@ def _seat_block(status: dict) -> str:
     dots = "".join(
         f'<span class="dot{" taken" if i < taken else ""}"></span>' for i in range(limit)
     )
+    if taken <= 0:
+        # 還沒有人佔位時不顯示「剩 N 名」，避免看起來像沒人買
+        return (
+            '<div class="seats" aria-label="首批名額">'
+            f'<p class="seats-title">首批試跑　限量 {limit} 名</p>'
+            '<p class="seats-line">首期餐費 9 折，額滿為止</p>'
+            "</div>"
+        )
     if left > 0:
         line = f"還剩 <b>{left}</b> 名，首期餐費 9 折"
     else:
@@ -456,6 +464,9 @@ GUIDE_GROUPS = (
 FAQ_ITEMS = (
     ("什麼時候開始？", "每期四週，從下週一開始。週日晚上 8 點以後報名，會排到再下一個週一。"),
     ("什麼時候要付款？", "開始前的週日晚上 8 點以前完成匯款。首批名額逾時沒付款，會釋出給下一位。"),
+    ("付款後可以退款嗎？", "開始前（第一個週一以前）取消，全額退款。開始後不退款，但沒吃的餐可以改期到別天，或整週暫停往後延，不會浪費。"),
+    ("出差、生病，可以暫停嗎？", "可以。在 LINE 傳「找客服」說要暫停哪幾天，沒吃的餐會往後延。只是一兩天不吃，用「改期」挪到別天就好。"),
+    ("可以換外送地址嗎？", "可以，在 LINE 傳「找客服」告訴我們新地址。運費會照新地址的距離重算；超過 3 公里就改成到店自取。"),
     ("某天不吃怎麼辦？", "事先知道哪天不吃，在 LINE 用「改期」把那天的餐挪到別天，不會浪費。當天臨時沒吃，在今日總覽點「沒吃」，飲食紀錄就不會算進去（當天晚上 11:59 前都能改）。"),
     ("便當怎麼保存、加熱？", "午晚兩個便當一起送，晚餐那盒請放冰箱冷藏；吃之前連餐盒直接微波加熱就可以。"),
     ("可以先試吃看看嗎？", "可以選「一週體驗」：吃一週、原價、每人一次。吃完想繼續，再訂四週包月，第一次訂四週一樣有首批 9 折（名額內）和三日飲食分析。"),
@@ -933,5 +944,6 @@ def register_plan_landing_routes(app, *, db_path_getter, page_context):
     @app.get("/api/first-batch/seats", include_in_schema=False)
     def first_batch_seats():
         status = seat_status(db_path_getter())
-        return JSONResponse({"enabled": status["enabled"], "limit": status["limit"], "left": status["left"]},
+        return JSONResponse({"enabled": status["enabled"], "limit": status["limit"],
+                             "left": status["left"] if status.get("taken", 0) > 0 else None},
                             headers={"Cache-Control": "no-cache", "Access-Control-Allow-Origin": "*"})
