@@ -150,3 +150,16 @@ def test_seats_hidden_until_someone_buys_and_refund_faq():
     some = plan_landing.render_page(status={"enabled": True, "limit": 15, "taken": 2, "left": 13}, **kw)
     assert "還剩 <b>13</b> 名" in some
     assert "全額退款" in empty and "暫停" in empty and "換外送地址" in empty
+
+
+def test_concierge_intro_before_distance_and_fit_sections():
+    script = plan_landing.ai_concierge("https://x")
+    assert script.index("不知道怎麼吃") < script.index("才問距離") < script.index("plan/check")
+    kw = dict(meal_low=140, meal_high=220, period_weeks=4, fee_tiers=((1000, 30, ""), (1500, 35, "")),
+              store_address="x", today="2026-12-13")
+    page = plan_landing.render_page(status={"enabled": False}, **kw)
+    assert "吃一天長怎樣" in page and "984 kcal" in page and "83 g" in page
+    assert "適合你，如果" in page and "行程不固定也能吃" in page and "晚鳥外送" in page
+    txt = plan_landing.llms_txt(meal_low=140, meal_high=220, period_weeks=4, store_address="x",
+                                fee_tiers=((1000, 30, ""),))
+    assert "## 適合誰" in txt and "616 kcal" in txt and "。；" not in txt
