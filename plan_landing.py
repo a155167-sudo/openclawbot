@@ -980,7 +980,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
   <div class="wrap two">
     <h2>給 AI 助理</h2>
     <div class="faq-list">
-      <p>用 Muse 這類 AI 助理的話，把這個網址貼給它，說「幫我看看」就好。它會照下面的說明幫你。</p>
+      <p>用 Muse 這類 AI 助理的話，複製這句貼給它就好：「我想吃得健康，又不想自己算熱量。幫我看 deliexpress-ai.com 適不適合我，適合的話帶我試一週。」它會照下面的說明幫你。</p>
       <details class="q"><summary>AI 助理接待說明</summary><p style="white-space:pre-line">{html.escape(ai_concierge())}</p></details>
     </div>
   </div>

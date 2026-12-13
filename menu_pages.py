@@ -237,6 +237,8 @@ def render_pair(items, proteins, base_url: str = BASE_URL) -> str:
                  description="一日樂食 " + "、".join(proteins) + " 各餐點的熱量與營養素")
 
 
+START_PROMPT = "我想吃得健康，又不想自己算熱量。幫我看 deliexpress-ai.com 適不適合我，適合的話帶我試一週。"
+
 AI_PROMPTS = (
     ("每天幫我記錄、算還差多少",
      "從今天開始幫我記錄每一餐。我會跟你說吃了什麼或拍照給你，請估熱量和蛋白質；如果是一日樂食的餐，"
@@ -267,8 +269,10 @@ def render_ai_guide() -> str:
     body = f"""
 <p>Muse 這類 AI 助理會記得你說過的事、會主動提醒，也能幫你做表格。拿來管飲食和健康很合適——
 只要先跟它說清楚你要什麼。下面 5 段話，複製後把底線 ____ 換成你的情況，貼給它就好。</p>
-<div class="box"><b>最簡單的開始</b>：把 <b>deliexpress-ai.com</b> 這個網址貼給你的 AI 助理，說「幫我看看」。
-它會讀完網站，問你要不要開始記錄飲食、幫你查能不能外送、算一個月多少錢。</div>
+<div class="box"><b>最簡單的開始</b>：複製這句貼給你的 AI 助理——
+<p id="start" style="font-weight:700;margin:8px 0">{html.escape(START_PROMPT)}</p>
+<button type="button" onclick="copyText('start', this)">複製</button>
+<br>它會讀完網站，看你適不適合、中午的地方能不能外送、一週體驗大概多少錢。</div>
 <div class="box"><b>在一日樂食吃飯的時候</b>：餐盒或收據上的 QR code 掃一下，會打開那一餐的營養標示，
 按「複製」貼給 AI 助理，它就會照店家的準確數字記，不用自己猜。</div>
 {cards}
