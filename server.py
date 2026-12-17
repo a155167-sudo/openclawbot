@@ -6384,6 +6384,7 @@ def process_subscription_form_payload(data: dict) -> dict:
             f"{first_batch_lines}"
             f"🧾 本期預估總金額：${total_with_delivery}\n"
             f"{TRIAL_CUSTOMER_LINE if plan_kind == 'trial' else ''}"
+            f"{_start_date_line(start_date)}"
             f"{fixed_meal_picks.customer_lines(fixed_usable, fixed_unsafe, fixed_unknown, total_meals=len(plan_requests) * 2)}\n"
             "📌 下一步流程\n"
             "1️⃣ 客服確認餐數、取餐日期、外送費與最終金額\n"
@@ -11405,6 +11406,46 @@ TRIAL_DURATION_DAYS = 10  # 一週體驗開通的 VIP 天數（一週＋緩衝�
 TRIAL_CUSTOMER_LINE = "🧪 這是一週體驗（原價、每人一次）。吃完想繼續，訂四週包月還能用首批優惠、送三日飲食分析。\n"
 
 
+GIFT_COMMANDS = {"送禮", "我要送禮", "送人", "禮物"}
+GIFT_REPLY = (
+    "🎁 謝謝你想把健康送給身邊的人！\n\n"
+    "1️⃣ 先確認他平日中午吃飯的地方在店面 3 公里內，或方便來店自取\n"
+    "　（查運費：https://deliexpress-ai.com/plan/check）\n"
+    "2️⃣ 把下面這段轉傳給他\n"
+    "3️⃣ 他填好資料、我們排好菜單後，會跟你確認金額，由你付款\n\n"
+    "建議先送「一週體驗」，吃習慣再續四週。他的飲食紀錄不會給送禮的人看。"
+    "送長輩的話：這是一般均衡飲食，不是治療飲食，有慢性病請先問醫師。\n\n"
+    "－－－－－ 轉傳這段 －－－－－\n"
+    "送你一份一日樂食的健康便當 🎁\n"
+    "午晚餐幫你排好、熱量蛋白質都算好，你只要吃。\n"
+    "到 https://deliexpress-ai.com/plan/reserve 填資料（一兩分鐘），"
+    "備註寫「禮物：（我的名字）」，再加一日樂食 LINE（@a25080337）傳預約碼就好，錢我付。"
+)
+
+
+def _start_date_line(start) -> str:
+    """表單回覆的開始日；在預約期（例如裝潢中）多說明一句什麼時候付款。"""
+    try:
+        label = f"{start.month}/{start.day}（週一）"
+    except AttributeError:
+        return ""
+    if first_batch_trial.preorder_start(tw_today()) == start:
+        pay = start - timedelta(days=1)
+        return (f"📅 開始日：{label}，店面開幕當天起送\n"
+                f"💳 開始前一天（{pay.month}/{pay.day} 晚上 8 點前）付款就好，現在先不用付\n")
+    return f"📅 開始日：{label}\n"
+
+
+def _order_start_lead_days(form_payload_json) -> int:
+    """訂單開始日距今天幾天（開始日在過去或讀不到就 0）。"""
+    try:
+        snap = json.loads(form_payload_json or "{}")
+        start = date.fromisoformat(str(snap.get("start_date") or ""))
+    except (ValueError, TypeError):
+        return 0
+    return max(0, (start - tw_today()).days)
+
+
 def _ensure_order_plan_kind_column(conn):
     try:
         conn.execute("ALTER TABLE subscription_orders ADD COLUMN plan_kind TEXT DEFAULT ''")
@@ -13207,10 +13248,13 @@ def update_subscription_order_status(order_id: int, status: str, admin_uid: str,
                     "SELECT meals,duration_days,chat_limit FROM vips WHERE code=?",
                     (vip_code,),
                 ).fetchone()
-                if not vip_code.startswith("#VIPORDER-") or code_row != (meal_count, duration_days, chat_limit):
+                if (not vip_code.startswith("#VIPORDER-") or code_row is None
+                        or (code_row[0], code_row[2]) != (meal_count, chat_limit)):
                     conn.rollback()
                     return False, "❌ 已開通訂單的開通碼綁定不一致，拒絕重複發碼。"
             else:
+                # 開始日在未來（例如裝潢期間預約、1/4 才開始）：VIP 天數加上等待的天數，才不會餐還沒吃完就到期。
+                duration_days += _order_start_lead_days(form_payload_json)
                 vip_code = "#VIPORDER-" + ''.join(secrets.choice(string.ascii_uppercase + string.digits) for _ in range(6))
                 c.execute("INSERT INTO vips (code, meals, duration_days, chat_limit, is_used) VALUES (?, ?, ?, ?, 0)", (vip_code, meal_count, duration_days, chat_limit))
                 c.execute(
@@ -25076,6 +25120,14 @@ def handle_message(event):
             else:
                 reply_text = "「我的菜單連結」是包月客人專用，開通包月後就能使用喔。"
             line_bot_api.reply_message(event.reply_token, TextSendMessage(text=reply_text))
+            return
+        if raw_message in GIFT_COMMANDS:
+            line_bot_api.reply_message(event.reply_token, TextSendMessage(text=GIFT_REPLY))
+            try:
+                _notify_admin_text(f"🎁 有人想送禮：{get_line_display_name_safe(user_id) or '客人'}（{user_id}）\n"
+                                   "收禮人預約時備註會寫「禮物：送禮人稱呼」，排好菜單後請跟送禮人確認金額、由送禮人付款。")
+            except Exception as exc:
+                print(f"⚠️ 送禮通知管理員失敗: {type(exc).__name__}")
             return
         if raw_message == "找客服":
             line_bot_api.reply_message(event.reply_token, TextSendMessage(

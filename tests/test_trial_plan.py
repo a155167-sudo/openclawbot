@@ -168,6 +168,6 @@ def test_concierge_intro_before_distance_and_fit_sections():
 def test_concierge_asks_lunch_place_and_guides_trial():
     script = plan_landing.ai_concierge("https://x")
     assert "平日中午通常在哪裡吃" in script and "預算" in script and "一週體驗約 6 餐" in script
-    assert "9. 不能替他付款" in script
+    assert "10. 不能替他付款" in script
     faq = dict(plan_landing.FAQ_ITEMS)
     assert "送到公司" in "".join(faq) and "300 kcal" in faq["減脂會不會吃太少？"]

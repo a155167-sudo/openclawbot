@@ -76,13 +76,37 @@ def meal_discount(meal_total: int) -> int:
     return meal_total * DISCOUNT_PERCENT_OFF // 100
 
 
+def earliest_start() -> date | None:
+    """env SUBSCRIPTION_EARLIEST_START（YYYY-MM-DD，週一）：店面裝潢等暫停期間，包月最早從這天開始。"""
+    raw = os.getenv("SUBSCRIPTION_EARLIEST_START", "").strip()
+    if not raw:
+        return None
+    try:
+        d = date.fromisoformat(raw)
+    except ValueError:
+        return None
+    return d + timedelta(days=(7 - d.weekday()) % 7)  # 不是週一就往後對齊到週一
+
+
 def subscription_start_date(now: datetime) -> date:
-    """包月開始日：下一個週一；週日 20:00（付款截止）之後下單排到再下一個週一。"""
+    """包月開始日：下一個週一；週日 20:00（付款截止）之後下單排到再下一個週一。
+    有設 SUBSCRIPTION_EARLIEST_START 時，不早於那天。"""
     today = now.date()
     days_ahead = 7 - today.weekday()  # 週一→7、週日→1
     if today.weekday() == 6 and now.time() >= PAYMENT_DEADLINE_TIME:
         days_ahead += 7
-    return today + timedelta(days=days_ahead)
+    start = today + timedelta(days=days_ahead)
+    floor = earliest_start()
+    return max(start, floor) if floor else start
+
+
+def preorder_start(today: date) -> date | None:
+    """還在預約期（最早開始日在下週一之後）就回傳那天，否則 None。"""
+    floor = earliest_start()
+    if floor is None:
+        return None
+    normal = today + timedelta(days=7 - today.weekday())
+    return floor if floor > normal else None
 
 
 def payment_deadline_for(start: date) -> datetime:
