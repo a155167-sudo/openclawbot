@@ -2708,13 +2708,13 @@ ADMIN_ONLY_EXACT_COMMANDS = {
     "#清空熱量", "#刪除檔案", "#重置", "重置本週", "檢查數據", "#待審營養份量",
     "#待審餐點", "#待核換餐", "#查核換餐", "#取得換餐確認指令",
     "#確認換餐已套用", "#確認換餐未套用", "#排餐鎖狀態", "#營養師提醒",
-    "#首批名額", "#加點清單", "#加點帳",
+    "#首批名額", "#加點清單", "#加點帳", "#預約來源",
 }
 ADMIN_ONLY_PREFIXES = (
     "@靜音 ", "@解除靜音 ", "#喚醒AI ", "#上傳點數\n", "#核准延餐 ", "#拒絕延餐 ",
     "#核准訂單 ", "#拒絕訂單 ", "#開通訂單 ", "#核准營養份量 ",
     "#查核換餐 ", "#取得換餐確認指令 ", "#確認換餐已套用 ",
-    "#確認換餐未套用 ", "#解除排餐鎖 ", "#健檢測試 ", "#加點清單 ", "#加點結清 "
+    "#確認換餐未套用 ", "#解除排餐鎖 ", "#健檢測試 ", "#加點清單 ", "#加點結清 ", "#預約來源 "
 )
 
 BOUND_ADMIN_EXACT_COMMANDS = {
@@ -2738,7 +2738,7 @@ PRIVILEGED_COMMAND_STEMS = (
     "#拒絕訂單", "#開通訂單", "#核准營養份量", "#待核換餐",
     "#查核換餐", "#取得換餐確認指令", "#確認換餐已套用", "#確認換餐未套用",
     "健康回報", "今日健康日報", "重新整理今日報告", "#排餐鎖狀態", "#解除排餐鎖",
-    "#營養師提醒", "#首批名額", "#健檢測試", "#加點",
+    "#營養師提醒", "#首批名額", "#健檢測試", "#加點", "#預約來源",
 )
 PRIVILEGED_SHORT_COMMANDS = {"#教", "#管"}
 
@@ -3712,6 +3712,7 @@ plan_landing.register_plan_landing_routes(
 )
 
 import web_reservation
+import traffic_source
 import menu_pages
 import delivery_check
 
@@ -24478,6 +24479,19 @@ def _handle_message_impl(event, non_vip_subscription_quote_kind=None):
 
     elif msg == "#首批名額":
         line_bot_api.reply_message(event.reply_token, TextSendMessage(text=build_first_batch_roster_text()))
+        return
+
+    elif traffic_source.COMMAND_RE.match(msg or ""):
+        days = int(traffic_source.COMMAND_RE.match(msg).group(1) or 30)
+        days = max(1, min(days, 365))
+        since = (tw_today() - timedelta(days=days - 1)).isoformat()
+        try:
+            with closing(sqlite3.connect(DB_PATH)) as conn:
+                text = traffic_source.report(conn, since_day=since, days=days)
+        except sqlite3.Error as exc:
+            print(f"⚠️ #預約來源失敗：{type(exc).__name__}")
+            text = "⚠️ 來源報表查詢失敗，請看伺服器日誌。"
+        line_bot_api.reply_message(event.reply_token, TextSendMessage(text=text))
         return
 
     elif msg == "#排餐鎖狀態":
