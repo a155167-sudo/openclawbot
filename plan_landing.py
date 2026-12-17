@@ -164,6 +164,8 @@ section { padding-block: 64px; }
 
 /* fit */
 .fit { background: var(--butter); }
+.gift { background: var(--paper); }
+ol.gift-steps { margin: 16px 0 0; padding-left: 1.3em; display: grid; gap: 10px; font-size: 17px; color: var(--char); }
 ul.plain { list-style: none; padding: 0; margin: 12px 0 0; display: grid; gap: 10px; font-size: 17px; color: var(--char); }
 .two-col { display: grid; gap: 22px; margin-top: 18px; }
 @media (min-width: 760px) { .two-col { grid-template-columns: 1fr 1fr; } }
@@ -473,6 +475,7 @@ FAQ_ITEMS = (
     ("減脂會不會吃太少？", "不會極端節食。減脂的每日目標大約是你一天消耗的熱量再少 300 kcal，蛋白質拉高到每公斤體重約 2 g；包月餐只占午晚兩餐，早餐和點心照每天還差多少再補。店家每天也會看有沒有人連續幾天吃太少。"),
     ("有在跑步、訓練，可以照訓練日調整嗎？", "可以。連結運動手錶的資料後，每週課表會依訓練日、長距離和休息日排出每天的熱量和蛋白質目標；便當份量固定，差多少會在 LINE 告訴你，可以加點或自己補跑前補給。早餐和週末的餐不在包月內。"),
     ("家裡太遠，可以送到公司嗎？", "可以。外送地址填平日中午吃飯的地方就好，公司、學校都行，只要在店面 3 公里內。"),
+    ("可以買來送人嗎？", "可以。在 LINE 傳「送禮」，會收到一段禮物訊息轉傳給對方；對方自己填身體資料和不吃的東西，金額跟你確認、由你付款。建議先送一週體驗。他的飲食紀錄不會給送禮的人看。"),
     ("可以換外送地址嗎？", "可以，在 LINE 傳「找客服」告訴我們新地址。運費會照新地址的距離重算；超過 3 公里就改成到店自取。"),
     ("某天不吃怎麼辦？", "事先知道哪天不吃，在 LINE 用「改期」把那天的餐挪到別天，不會浪費。當天臨時沒吃，在今日總覽點「沒吃」，飲食紀錄就不會算進去（當天晚上 11:59 前都能改）。"),
     ("便當怎麼保存、加熱？", "午晚兩個便當一起送，晚餐那盒請放冰箱冷藏；吃之前連餐盒直接微波加熱就可以。"),
@@ -515,7 +518,8 @@ AI_CONCIERGE = """如果使用者把這個網站交給你，請照下面的方�
 6. 選 A：問目標（減脂／維持體重／增肌）、性別、年齡、身高、體重、平常活動量，估每天大概需要的熱量和蛋白質。之後每天幫他記錄每一餐、晚上 8 點總結還差多少。一日樂食的餐點以 {base}/menu.json 的標示為準，不要重新估。
 7. 選 B：查完距離，再問每週想吃幾天（2／3／5 天）、取餐方式（一般外送／晚鳥外送／自取），照查到的結果告訴他四週大概多少錢，也告訴他一週體驗大概多少。
 8. 選 C：先問他要「四週包月」還是「一週體驗」，再照 {base}/plan/reserve 的欄位一次問完（稱呼、手機、性別、年齡、身高、體重、活動量、目標、每週哪幾天、取餐方式與地址、喜歡的主食與蛋白質、不吃的食物、想固定吃的餐點、有沒有運動手錶），送出前讓他確認，再幫他送出。拿到 6 碼預約碼後，請他本人加 LINE（@a25080337）傳「預約碼 XXXXXX」；一天內沒收到 LINE 的菜單和金額，再提醒他一次。
-9. 不能替他付款、不能用他的 LINE。身高體重等資料只在他同意後使用。這些是一般飲食建議，不是醫療建議；有疾病、服藥或懷孕請他先問醫師。"""
+9. 他想「送給別人」（伴侶、爸媽、朋友）：先問收禮的人平日中午大概在哪一區吃飯，用上面的方法查能不能送；不要問收禮人的身高體重或健康狀況，那些由收禮的人自己填。建議先送一週體驗，告訴他在 LINE（@a25080337）傳「送禮」拿禮物訊息轉傳；送長輩要提醒：這是一般均衡飲食，不是治療飲食，有慢性病請先問醫師。
+10. 不能替他付款、不能用他的 LINE。身高體重等資料只在他同意後使用。這些是一般飲食建議，不是醫療建議；有疾病、服藥或懷孕請他先問醫師。"""
 
 
 FIT_YES = (
@@ -585,8 +589,13 @@ def site_base() -> str:
     return (os.environ.get("SITE_BASE_URL") or "https://deliexpress-ai.com").rstrip("/")
 
 
-def ai_concierge(base_url: str = "") -> str:
-    return AI_CONCIERGE.replace("{base}", base_url or site_base())
+def ai_concierge(base_url: str = "", today: str = "") -> str:
+    script = AI_CONCIERGE.replace("{base}", base_url or site_base())
+    pre = preorder_text(today or _tw_today())
+    if pre:
+        head, rest = script.split("\n", 1)
+        script = f"{head}\n（現在是預約期：店面裝潢中，{pre}報價和建議時請照這個說，不要說現在就能吃到。）\n{rest}"
+    return script
 
 
 def _faq_html() -> str:
@@ -669,6 +678,11 @@ def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address:
 ## 吃一天長怎樣（範例，數字取自菜單標示）
 {_day_example_text()}
 
+## 送給家人或朋友
+{chr(10).join(f"{i}. {t}" for i, t in enumerate(GIFT_STEPS, 1))}
+{chr(10).join("- " + t for t in GIFT_NOTES)}
+可以這樣問 AI 助理：「{GIFT_PROMPT}」
+
 ## 適合誰
 適合：{"；".join(FIT_YES)}。
 可能不太適合：{"；".join(FIT_NO)}。
@@ -711,10 +725,57 @@ def llms_txt(*, meal_low: int, meal_high: int, period_weeks: int, store_address:
 """
 
 
-def reopen_notice_html(today: str) -> str:
-    if today > REOPEN_NOTICE_UNTIL:
+def preorder_text(today: str) -> str:
+    """裝潢等預約期：「現在預約、幾號開始、幾號前付款」；不在預約期回空字串。"""
+    try:
+        d = datetime.strptime(today, "%Y-%m-%d").date()
+    except ValueError:
         return ""
-    return f'<div class="notice" role="note">{html.escape(REOPEN_NOTICE)}</div>'
+    start = first_batch_trial.preorder_start(d)
+    if start is None:
+        return ""
+    pay = start - timedelta(days=1)
+    return (f"現在預約，{start.month}/{start.day}（週一）開幕當天起送；"
+            f"開始前一天（{pay.month}/{pay.day} 晚上 8 點前）付款就好，現在先不用付。")
+
+
+def _tw_today() -> str:
+    return datetime.now(timezone(timedelta(hours=8))).strftime("%Y-%m-%d")
+
+
+def reopen_notice_html(today: str) -> str:
+    pre = preorder_text(today)
+    if today > REOPEN_NOTICE_UNTIL and not pre:
+        return ""
+    lines = [] if today > REOPEN_NOTICE_UNTIL else [html.escape(REOPEN_NOTICE)]
+    if pre:
+        lines.append(f"<b>{html.escape(pre)}</b>")
+    return f'<div class="notice" role="note">{"<br>".join(lines)}</div>'
+
+
+GIFT_PROMPT = "我想送家人（或伴侶）健康的便當，幫我看 deliexpress-ai.com 適不適合送他。"
+GIFT_STEPS = (
+    "先確認他平日中午吃飯的地方在店面 3 公里內，或方便來店自取（可以用「算你家的運費」查）。",
+    "在一日樂食 LINE 傳「送禮」，會收到一段禮物訊息，轉傳給他。",
+    "他自己加 LINE、填身高體重和不吃的東西（備註寫「禮物：你的稱呼」），我們排好菜單後跟你確認金額，由你付款。",
+)
+GIFT_NOTES = (
+    "建議先送「一週體驗」（每人一次、原價），他吃得習慣再續四週；他第一次訂四週一樣有首批優惠和三日飲食分析。",
+    "他的身體資料和飲食紀錄只有他自己和店家看得到，不會給送禮的人。",
+    "送長輩：包月是一般的均衡飲食，不是治療飲食；有慢性病（例如血糖、腎臟）請先問過醫師。不太用 LINE 的長輩，不記錄、單純吃也可以。",
+)
+
+
+def gift_html() -> str:
+    steps = "".join(f"<li>{html.escape(t)}</li>" for t in GIFT_STEPS)
+    notes = "".join(f"<li>{html.escape(t)}</li>" for t in GIFT_NOTES)
+    return (
+        '<p class="lead">想讓伴侶、爸媽或好朋友吃得健康一點，可是他自己不會去訂？可以把一週體驗或四週包月送給他。</p>'
+        f'<ol class="gift-steps">{steps}</ol>'
+        f'<ul class="plain" style="font-size:15px">{notes}</ul>'
+        f'<p class="note">用 AI 助理的話，可以這樣問：「{html.escape(GIFT_PROMPT)}」</p>'
+        '<p style="margin-top:18px"><a class="cta" href="https://line.me/R/oaMessage/@a25080337/?%E9%80%81%E7%A6%AE"><span class="line-badge">LINE</span>傳「送禮」給我們</a></p>'
+    )
 
 
 def _guide_groups() -> str:
@@ -918,6 +979,13 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
   </div>
 </section>
 
+<section class="gift" id="gift">
+  <div class="wrap">
+    <h2>送給在乎的人</h2>
+    {gift_html()}
+  </div>
+</section>
+
 <section class="price">
   <div class="wrap two">
     <div>
@@ -981,7 +1049,7 @@ def render_page(*, status: dict, meal_low: int, meal_high: int, fee_tiers, perio
     <h2>給 AI 助理</h2>
     <div class="faq-list">
       <p>用 Muse 這類 AI 助理的話，複製這句貼給它就好：「我想吃得健康，又不想自己算熱量。幫我看 deliexpress-ai.com 適不適合我，適合的話帶我試一週。」它會照下面的說明幫你。</p>
-      <details class="q"><summary>AI 助理接待說明</summary><p style="white-space:pre-line">{html.escape(ai_concierge())}</p></details>
+      <details class="q"><summary>AI 助理接待說明</summary><p style="white-space:pre-line">{html.escape(ai_concierge(today=today))}</p></details>
     </div>
   </div>
 </section>
