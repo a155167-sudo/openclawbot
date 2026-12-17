@@ -13,6 +13,8 @@ from __future__ import annotations
 import hashlib
 import html
 import json
+
+import traffic_source
 import re
 import secrets
 import sqlite3
@@ -73,7 +75,7 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(web_reservations)")}
     for column, ddl in (("answers_json", "TEXT NOT NULL DEFAULT ''"), ("order_id", "INTEGER"),
-                        ("result", "TEXT NOT NULL DEFAULT ''")):
+                        ("result", "TEXT NOT NULL DEFAULT ''"), ("src", "TEXT NOT NULL DEFAULT ''")):
         if column not in columns:
             conn.execute(f"ALTER TABLE web_reservations ADD COLUMN {column} {ddl}")
     conn.commit()
@@ -220,7 +222,7 @@ def _answers(data: dict) -> dict:
     return {k: data.get(k, "") for k in keys}
 
 
-def create(conn: sqlite3.Connection, data: dict, *, now: str, client_hash: str = "") -> str:
+def create(conn: sqlite3.Connection, data: dict, *, now: str, client_hash: str = "", src: str = "") -> str:
     ensure_schema(conn)
     purge_unbound(conn, now=now)
     for _ in range(10):
@@ -228,10 +230,10 @@ def create(conn: sqlite3.Connection, data: dict, *, now: str, client_hash: str =
         try:
             conn.execute(
                 "INSERT INTO web_reservations (code, created_at, name, phone, days_per_week, pickup, "
-                "address, avoid, note, client_hash, answers_json) VALUES (?,?,?,?,?,?,?,?,?,?,?)",
+                "address, avoid, note, client_hash, answers_json, src) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)",
                 (code, now, data["name"], data["phone"], len(data["days"]), data["pickup"],
                  data["address"], data["avoid"], data["note"], client_hash,
-                 json.dumps(_answers(data), ensure_ascii=False)),
+                 json.dumps(_answers(data), ensure_ascii=False), traffic_source.clean(src)),
             )
             conn.commit()
             return code
@@ -306,6 +308,7 @@ def admin_message(code: str, data: dict, *, meals: int, low: int, high: int) -> 
         f"稱呼：{data['name']}",
         f"手機：{data['phone']}",
         f"方案：{data.get('plan') or '四週包月'}",
+        *([f"來源：{data['src']}"] if data.get("src") else []),
         f"每週 {'、'.join(data['days'])}（共 {meals} 餐，餐費約 ${low:,}～${high:,}）",
         f"取餐：{data['pickup']}",
     ]
@@ -470,6 +473,7 @@ def render_form(*, values=None, errors: dict | None = None, meal_low: int, meal_
 {notice_html}
 <form method="post" action="/plan/reserve#price" novalidate>
   <div class="hp" aria-hidden="true"><label>網站<input type="text" name="website" tabindex="-1" autocomplete="off"></label></div>
+  <input type="hidden" name="src" value="{v('src')}">
   <h2>1. 怎麼吃、多少錢</h2>
   <fieldset><legend>方案</legend><div class="opts">{_choices("radio", "plan", PLAN_OPTIONS, plan_value, plan_desc)}</div></fieldset>
   <p class="hint">一餐 ${meal_low}～${meal_high}，依菜色不同。四週餐費：{price_hint}；一週體驗是四分之一。外送另計運費。</p>
@@ -548,9 +552,12 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
         return ctx["meal_low"], ctx["meal_high"], ctx["period_weeks"]
 
     @app.get("/plan/reserve", response_class=HTMLResponse, include_in_schema=False)
-    def reserve_form(plan: str = ""):
+    def reserve_form(plan: str = "", src: str = ""):
         low, high, weeks = _ctx()
-        values = {"plan": plan} if plan in PLAN_OPTIONS else None
+        traffic_source.record_visit(db_path_getter(), src, "/plan/reserve", now_text()[:10])
+        values = {"plan": plan} if plan in PLAN_OPTIONS else {}
+        if traffic_source.clean(src):
+            values["src"] = traffic_source.clean(src)
         return HTMLResponse(render_form(values=values, meal_low=low, meal_high=high, period_weeks=weeks),
                             headers={"Cache-Control": "no-cache"})
 
@@ -590,7 +597,8 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
                                             notice="送出太多次了，請稍後再試，或直接加 LINE 找我們。"),
                                 status_code=429)
         with closing(sqlite3.connect(db_path_getter(), timeout=10)) as conn:
-            code = create(conn, data, now=now_text(), client_hash=client)
+            code = create(conn, data, now=now_text(), client_hash=client, src=str(form.get("src") or ""))
+        data["src"] = traffic_source.clean(form.get("src"))
         meals = len(data["days"]) * 2 * plan_weeks(data["plan"], weeks)
         try:
             notify_admin(admin_message(code, data, meals=meals, low=meals * low, high=meals * high))

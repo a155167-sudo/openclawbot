@@ -23,6 +23,7 @@ from fastapi import HTTPException
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, PlainTextResponse
 
 import first_batch_trial
+import traffic_source
 
 TAIPEI = timezone(timedelta(hours=8))
 LINE_OA_ID = "@a25080337"
@@ -1082,8 +1083,10 @@ def register_plan_landing_routes(app, *, db_path_getter, page_context):
     def _today() -> str:
         return datetime.now(TAIPEI).strftime("%Y-%m-%d")
 
-    def _page():
+    def _page(src: str = ""):
+        traffic_source.record_visit(db_path_getter(), src, "/plan", _today())
         body = render_page(status=seat_status(db_path_getter()), today=_today(), **page_context())
+        body = body.replace("</body>", traffic_source.CARRY_SCRIPT + "\n</body>", 1)
         return HTMLResponse(body, headers={"Cache-Control": "no-cache"})
 
     @app.get("/llms.txt", response_class=PlainTextResponse, include_in_schema=False)
@@ -1096,12 +1099,12 @@ def register_plan_landing_routes(app, *, db_path_getter, page_context):
         )
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    def plan_root():
-        return _page()
+    def plan_root(src: str = ""):
+        return _page(src)
 
     @app.get("/plan", response_class=HTMLResponse, include_in_schema=False)
-    def plan_page():
-        return _page()
+    def plan_page(src: str = ""):
+        return _page(src)
 
     @app.get("/plan/assets/{name}", include_in_schema=False)
     def plan_asset(name: str):
