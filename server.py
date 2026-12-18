@@ -4111,7 +4111,7 @@ def _run_web_reservation_order(reservation: dict, payload: dict) -> None:
                 "pickup_method": "外送", "address": answers.get("address") or "", "delivery_fee": 0,
                 "delivery_type": DELIVERY_TYPE_LATE_BIRD if answers.get("pickup") == "晚鳥外送" else DELIVERY_TYPE_REGULAR,
             })
-        result = process_subscription_form_payload(payload)
+        result = process_subscription_form_payload({**payload, PLAN_SEED_KEY: code})
         status = str(result.get("status") or "")
         web_reservation.record_result(DB_PATH, code, status=status or "processed",
                                       order_id=result.get("order_id"), result=str(result.get("reason") or ""))
@@ -4161,6 +4161,7 @@ web_reservation.register_routes(
     notify_admin=_notify_admin_text,
     now_text=lambda: tw_now().strftime("%Y-%m-%d %H:%M:%S"),
     quote_for=lambda request, address: _delivery_check_result(request, address)[0],
+    exact_quote=lambda payload, pickup, code: preview_web_reservation_quote({**payload, PLAN_SEED_KEY: code}, pickup),
 )
 
 
@@ -5786,8 +5787,15 @@ async def receive_form_data(request: Request, background_tasks: BackgroundTasks)
     return process_subscription_form_payload(data)
 
 
-def process_subscription_form_payload(data: dict) -> dict:
-    """包月表單（Google Form 或網頁預約）的共用處理：驗證、算價、排餐、建立待確認訂單並通知。"""
+PLAN_SEED_KEY = "_排餐種子"
+
+
+def process_subscription_form_payload(data: dict, *, preview: dict | None = None) -> dict:
+    """包月表單（Google Form 或網頁預約）的共用處理：驗證、算價、排餐、建立待確認訂單並通知。
+
+    preview 不是 None 時只試排、算出確切金額就回傳，不碰資料庫、不推播（網頁預約當下報價用）；
+    preview["delivery_type"] 是一般外送／晚鳥。payload 帶 PLAN_SEED_KEY 時排餐固定，
+    同一個種子試排和正式建單會排到一樣的菜、一樣的金額。"""
     try:
         print("ℹ️ form_callback status=received")
         if APP_ENV == "staging":
@@ -5814,17 +5822,21 @@ def process_subscription_form_payload(data: dict) -> dict:
                 reject_ambiguous=reject_ambiguous,
             )
         
-        try:
-            user_id = get_subscription_form_uid(data)
-        except ValueError as exc:
-            raise HTTPException(status_code=422, detail="UID 欄位不明確") from exc
-        if not user_id or user_id == "UID_REPLACE_ME": 
-            print("ℹ️ form_callback status=ignored reason=invalid_uid")
-            return {"status": "ignored"}
+        if preview is None:
+            try:
+                user_id = get_subscription_form_uid(data)
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail="UID 欄位不明確") from exc
+            if not user_id or user_id == "UID_REPLACE_ME":
+                print("ℹ️ form_callback status=ignored reason=invalid_uid")
+                return {"status": "ignored"}
+        else:
+            user_id = "PREVIEW"
+        rng = random.Random(str(data[PLAN_SEED_KEY])) if data.get(PLAN_SEED_KEY) else random
 
         # 一週體驗（網頁預約「方案長度」）：只排第一週、原價、不佔首批名額、每人限一次。
         plan_kind = "trial" if "一週體驗" in str(data.get(TRIAL_FORM_KEY) or "") else ""
-        if plan_kind == "trial" and user_has_trial_order(user_id):
+        if preview is None and plan_kind == "trial" and user_has_trial_order(user_id):
             raise HTTPException(status_code=422, detail="一週體驗每人限一次，想繼續吃可以直接訂四週包月")
 
         # 在查地圖、改狀態或推播前，先確認表單確實能形成安全排餐。
@@ -6155,7 +6167,7 @@ def process_subscription_form_payload(data: dict) -> dict:
                     
                     # 隨機抽 2 道菜
                     if len(pool) >= 2:
-                        daily_pick = random.sample(pool, 2)
+                        daily_pick = rng.sample(pool, 2)
                     else:
                         raise HTTPException(
                             status_code=422,
@@ -6183,7 +6195,7 @@ def process_subscription_form_payload(data: dict) -> dict:
         try:
             if fixed_usable:
                 # 打亂順序再輪流：勾的比餐數多時，每期隨機輪到不同品項，不會永遠排前面幾樣。
-                fixed_usable = random.sample(fixed_usable, len(fixed_usable))
+                fixed_usable = rng.sample(fixed_usable, len(fixed_usable))
                 plan_requests = fixed_meal_picks.apply_fixed_picks(plan_requests, fixed_usable)
             else:
                 plan_requests = ensure_light_bento_coverage(
@@ -6220,6 +6232,9 @@ def process_subscription_form_payload(data: dict) -> dict:
             "delivery_zone": "SELF_PICKUP" if not is_delivery else "未分類",
             "carpool_hint": "",
         }
+        if preview is not None:
+            return _preview_quote(plan_requests, active_days_list, delivery_info, is_delivery,
+                                  preview.get("delivery_type") or DELIVERY_TYPE_REGULAR, plan_kind, start_date)
         if is_delivery and not delivery_info.get("success"):
             update_subscription_delivery_block(
                 user_id, delivery_info.get("delivery_available")
@@ -11422,6 +11437,48 @@ GIFT_REPLY = (
     "到 https://deliexpress-ai.com/plan/reserve 填資料（一兩分鐘），"
     "備註寫「禮物：（我的名字）」，再加一日樂食 LINE（@a25080337）傳預約碼就好，錢我付。"
 )
+
+
+def _preview_quote(plan_requests, active_days, delivery_info, is_delivery, delivery_type, plan_kind, start) -> dict:
+    """網頁預約當下的確切報價（照試排出的菜算）。"""
+    meal_total = int(sum(l["price"] + d["price"] for *_, l, d in plan_requests))
+    meals = 2 * len(plan_requests)
+    trips = len(active_days) if is_delivery else 0
+    base_fee = int(delivery_info.get("delivery_fee") or 0)
+    quote = {
+        "status": "quoted", "meals": meals, "meal_total": meal_total,
+        "delivery": bool(is_delivery), "delivery_ok": (not is_delivery) or bool(delivery_info.get("success")),
+        "delivery_available": (not is_delivery) or delivery_info.get("delivery_available") is not False,
+        "distance_text": str(delivery_info.get("distance_text") or ""),
+        "fee_per_trip": 0, "trips": trips, "delivery_total": 0,
+        "start_date": start.isoformat() if start else "",
+        "first_batch_discount": 0,
+        "menu": [{"day": f"{label} {day}", "lunch": lunch["name"], "dinner": dinner["name"],
+                  "lunch_price": int(lunch["price"]), "dinner_price": int(dinner["price"])}
+                 for _w, _d, label, day, lunch, dinner in plan_requests],
+    }
+    if is_delivery and quote["delivery_ok"] and quote["delivery_available"]:
+        quote["fee_per_trip"] = int(delivery_fee_for_type(base_fee, normalize_delivery_type(delivery_type)))
+        quote["delivery_total"] = quote["fee_per_trip"] * trips
+    quote["total"] = meal_total + quote["delivery_total"]
+    if plan_kind != "trial" and first_batch_trial.is_enabled():
+        try:
+            with closing(sqlite3.connect(DB_PATH)) as conn:
+                left = first_batch_trial.public_status(conn).get("left", 0)
+        except sqlite3.Error:
+            left = 0
+        if left > 0:
+            quote["first_batch_discount"] = first_batch_trial.meal_discount(meal_total)
+    return quote
+
+
+def preview_web_reservation_quote(payload: dict, pickup: str) -> dict:
+    """給網頁預約：試排一次、回傳確切報價；不能排就回 {"status": "failed", "detail": …}。"""
+    dtype = DELIVERY_TYPE_LATE_BIRD if pickup == "晚鳥外送" else DELIVERY_TYPE_REGULAR
+    try:
+        return process_subscription_form_payload(payload, preview={"delivery_type": dtype})
+    except HTTPException as exc:
+        return {"status": "failed", "detail": str(exc.detail)}
 
 
 def _start_date_line(start) -> str:

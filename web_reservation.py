@@ -24,7 +24,7 @@ from contextlib import closing
 from urllib.parse import quote
 
 from fastapi import Request
-from fastapi.responses import HTMLResponse, RedirectResponse
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 
 CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"  # 去掉容易看錯的 0/O、1/I
 CODE_LEN = 6
@@ -75,7 +75,8 @@ def ensure_schema(conn: sqlite3.Connection) -> None:
     )
     columns = {row[1] for row in conn.execute("PRAGMA table_info(web_reservations)")}
     for column, ddl in (("answers_json", "TEXT NOT NULL DEFAULT ''"), ("order_id", "INTEGER"),
-                        ("result", "TEXT NOT NULL DEFAULT ''"), ("src", "TEXT NOT NULL DEFAULT ''")):
+                        ("result", "TEXT NOT NULL DEFAULT ''"), ("src", "TEXT NOT NULL DEFAULT ''"),
+                        ("quote_json", "TEXT NOT NULL DEFAULT ''")):
         if column not in columns:
             conn.execute(f"ALTER TABLE web_reservations ADD COLUMN {column} {ddl}")
     conn.commit()
@@ -272,6 +273,33 @@ def bind(conn: sqlite3.Connection, code: str, uid: str, *, now: str) -> tuple[st
     conn.commit()
     reservation.update(bound_uid=uid, bound_at=now, status="bound")
     return "bound", reservation
+
+
+def save_quote(conn: sqlite3.Connection, code: str, quote: dict) -> None:
+    conn.execute("UPDATE web_reservations SET quote_json = ? WHERE code = ?",
+                 (json.dumps(quote, ensure_ascii=False), code))
+    conn.commit()
+
+
+def quote_lines(quote: dict | None) -> list[str]:
+    """確切報價的幾行字（網頁、管理員通知共用）；沒有報價回空清單。"""
+    if not quote:
+        return []
+    if quote.get("status") != "quoted":
+        return [f"這份資料還排不出菜單：{quote.get('detail') or '請在 LINE 找客服'}"]
+    lines = [f"餐費 {quote['meals']} 餐 ${quote['meal_total']:,}"]
+    if quote.get("delivery"):
+        if not quote.get("delivery_available"):
+            return lines + ["⚠️ 這個地址超過 3 公里外送範圍，傳預約碼後請改成到店自取"]
+        if not quote.get("delivery_ok"):
+            lines.append("運費：地圖暫時查不到，傳預約碼後由店家確認")
+        else:
+            lines.append(f"運費 ${quote['fee_per_trip']} × {quote['trips']} 趟 = ${quote['delivery_total']:,}"
+                         + (f"（{quote['distance_text']}）" if quote.get("distance_text") else ""))
+    lines.append(f"合計 ${quote['total']:,}")
+    if quote.get("first_batch_discount"):
+        lines.append(f"首批新客餐費 9 折，再省 ${quote['first_batch_discount']:,} → ${quote['total'] - quote['first_batch_discount']:,}")
+    return lines
 
 
 def record_result(db_path: str, code: str, *, status: str, order_id: int | None = None, result: str = "") -> None:
@@ -523,12 +551,26 @@ def render_form(*, values=None, errors: dict | None = None, meal_low: int, meal_
     return _page("網頁預約包月", body)
 
 
-def render_done(*, code: str, summary: str, meals: int, low: int, high: int, bind_url: str, friend_url: str) -> str:
+def render_done(*, code: str, summary: str, meals: int, low: int, high: int, bind_url: str, friend_url: str,
+                quote: dict | None = None) -> str:
+    q = quote_lines(quote)
+    if q:
+        price = "<br>".join(html.escape(x) for x in q)
+        start = (quote or {}).get("start_date") or ""
+        if start:
+            try:
+                price += f"<br>開始日：{int(start[5:7])}/{int(start[8:10])}（週一）"
+            except ValueError:
+                pass
+        price += '<br><span class="hint">菜單已經排好，傳預約碼後在 LINE 看到的是同一份。</span>'
+    else:
+        price = f"共 {meals} 餐・餐費約 ${low:,}～${high:,}（外送另計運費）"
     body = f"""
 <div class="box">
   <p>你的預約碼</p>
   <p class="code">{html.escape(code)}</p>
-  <p>{html.escape(summary)}<br>共 {meals} 餐・餐費約 ${low:,}～${high:,}（外送另計運費）</p>
+  <p>{html.escape(summary)}<br>{price}</p>
+  <p class="hint"><a href="/plan/reserve/done.json?code={html.escape(code)}">給 AI 助理看的報價（JSON）</a></p>
 </div>
 <h2 style="margin-top:28px">最後一步：到 LINE 傳預約碼</h2>
 <ol>
@@ -543,7 +585,7 @@ def render_done(*, code: str, summary: str, meals: int, low: int, high: int, bin
 
 
 def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url: str, notify_admin, now_text,
-                    quote_for=None):
+                    quote_for=None, exact_quote=None):
     """notify_admin(text) 推播給管理員；now_text() 回傳台灣時間字串；
     quote_for(request, address) 回傳 delivery_check.estimate 的結果（或 None）。"""
 
@@ -598,13 +640,46 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
                                 status_code=429)
         with closing(sqlite3.connect(db_path_getter(), timeout=10)) as conn:
             code = create(conn, data, now=now_text(), client_hash=client, src=str(form.get("src") or ""))
+        quote = None
+        if exact_quote is not None:
+            try:
+                quote = exact_quote(to_form_payload(_answers(data), uid="PREVIEW"), data["pickup"], code)
+                with closing(sqlite3.connect(db_path_getter(), timeout=10)) as conn:
+                    save_quote(conn, code, quote)
+            except Exception as exc:  # 報價失敗不擋預約，客人一樣拿得到碼
+                print(f"⚠️ 網頁預約試排失敗 {code}: {type(exc).__name__}")
+                quote = None
         data["src"] = traffic_source.clean(form.get("src"))
         meals = len(data["days"]) * 2 * plan_weeks(data["plan"], weeks)
         try:
-            notify_admin(admin_message(code, data, meals=meals, low=meals * low, high=meals * high))
+            notify_admin(admin_message(code, data, meals=meals, low=meals * low, high=meals * high)
+                         + ("\n💰 " + "\n".join(quote_lines(quote)) if quote else ""))
         except Exception as exc:  # 通知失敗不影響客人拿到預約碼
             print(f"⚠️ 網頁預約通知管理員失敗 {code}: {type(exc).__name__}")
         return RedirectResponse(f"/plan/reserve/done?code={code}", status_code=303)
+
+    @app.get("/plan/reserve/done.json", include_in_schema=False)
+    def reserve_done_json(code: str = ""):
+        """給 AI 助理：預約碼的確切報價與排好的菜單（不含姓名、電話、地址）。"""
+        code = code.upper()
+        if not re.fullmatch(f"[{CODE_ALPHABET}]{{{CODE_LEN}}}", code):
+            return JSONResponse({"error": "預約碼格式不對"}, status_code=404)
+        with closing(sqlite3.connect(db_path_getter(), timeout=10)) as conn:
+            ensure_schema(conn)
+            row = conn.execute("SELECT pickup, answers_json, quote_json FROM web_reservations WHERE code = ?",
+                               (code,)).fetchone()
+        if row is None:
+            return JSONResponse({"error": "找不到這個預約碼"}, status_code=404)
+        try:
+            answers, quote = json.loads(row[1] or "{}"), json.loads(row[2] or "null")
+        except ValueError:
+            answers, quote = {}, None
+        return JSONResponse({
+            "code": code, "plan": answers.get("plan") or "四週包月", "days": answers.get("days") or [],
+            "pickup": row[0], "quote": quote,
+            "summary": quote_lines(quote),
+            "next_step": f"請本人加一日樂食 LINE（{oa_id}）傳「預約碼 {code}」，店家確認後才需要付款。",
+        }, headers={"Cache-Control": "no-store"})
 
     @app.get("/plan/reserve/done", response_class=HTMLResponse, include_in_schema=False)
     def reserve_done(code: str = ""):
@@ -614,8 +689,8 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
         low, high, weeks = _ctx()
         with closing(sqlite3.connect(db_path_getter(), timeout=10)) as conn:
             ensure_schema(conn)
-            row = conn.execute("SELECT days_per_week, pickup, answers_json FROM web_reservations WHERE code = ?",
-                               (code,)).fetchone()
+            row = conn.execute("SELECT days_per_week, pickup, answers_json, quote_json FROM web_reservations "
+                               "WHERE code = ?", (code,)).fetchone()
         if row is None:
             return RedirectResponse("/plan/reserve", status_code=303)
         try:
@@ -626,8 +701,12 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
         plan = answers.get("plan") or "四週包月"
         summary = f"{plan}・每週 {'、'.join(days) if days else str(row[0]) + ' 天'}・{row[1]}"
         meals = row[0] * 2 * plan_weeks(plan, weeks)
+        try:
+            quote = json.loads(row[3] or "null")
+        except ValueError:
+            quote = None
         return HTMLResponse(render_done(code=code, summary=summary, meals=meals, low=meals * low, high=meals * high,
-                                        bind_url=line_bind_url(oa_id, code), friend_url=friend_url),
+                                        bind_url=line_bind_url(oa_id, code), friend_url=friend_url, quote=quote),
                             headers={"Cache-Control": "no-store"})
 
 
