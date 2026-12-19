@@ -4101,6 +4101,31 @@ def plan_delivery_check_json(request: Request, address: str = ""):
     return JSONResponse(result, headers={"Cache-Control": "no-store"})
 
 
+def web_auto_approve_enabled() -> bool:
+    return os.getenv("WEB_RESERVATION_AUTO_APPROVE", "true").strip().lower() in ("1", "true", "yes", "on")
+
+
+def _auto_approve_web_order(code: str, order_id: int) -> None:
+    """網頁預約的金額在預約時就算好（運費已用地圖查過），建單後直接核准、發匯款資訊給客人；
+    運費查不到或超出範圍的單不會走到這裡（不會是 pending），仍由店家手動處理。"""
+    if not web_auto_approve_enabled():
+        return
+    try:
+        ok, msg = update_subscription_order_status(order_id, "approved", "AUTO_WEB_RESERVATION",
+                                                   "網頁預約自動核准（金額在預約時已算好）")
+    except Exception as exc:
+        ok, msg = False, f"{type(exc).__name__}"
+    print(f"{'✅' if ok else '⚠️'} web_reservation auto_approve code={code} order_id={order_id} ok={ok}")
+    try:
+        if ok:
+            _notify_admin_text(f"🤖 網頁預約 {code} → 訂單 #{order_id} 已自動核准，匯款資訊已發給客人。\n"
+                               f"收到款項後傳：#開通訂單 {order_id}\n有問題要退掉：#拒絕訂單 {order_id} 原因")
+        else:
+            _notify_admin_text(f"⚠️ 網頁預約 {code} → 訂單 #{order_id} 自動核准失敗：{msg}\n請手動 #核准訂單 {order_id}")
+    except Exception:
+        pass
+
+
 def _run_web_reservation_order(reservation: dict, payload: dict) -> None:
     """網頁預約綁定 LINE 後：記下一般外送／晚鳥，再交給包月表單同一支程式建立待確認訂單。"""
     code, uid = reservation["code"], payload[web_reservation.UID_FORM_TITLE]
@@ -4116,6 +4141,8 @@ def _run_web_reservation_order(reservation: dict, payload: dict) -> None:
         web_reservation.record_result(DB_PATH, code, status=status or "processed",
                                       order_id=result.get("order_id"), result=str(result.get("reason") or ""))
         print(f"✅ web_reservation code={code} status={status} order_id={result.get('order_id')}")
+        if status == "pending" and result.get("order_id"):
+            _auto_approve_web_order(code, int(result["order_id"]))
         if answers.get("watch") == "有" and status == "pending":
             try:
                 line_bot_api.push_message(uid, TextSendMessage(text=(
