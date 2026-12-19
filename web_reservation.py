@@ -576,7 +576,7 @@ def render_done(*, code: str, summary: str, meals: int, low: int, high: int, bin
 <ol>
   <li>加一日樂食 LINE，傳「預約碼 {html.escape(code)}」</li>
   <li>大約 1 分鐘內收到排好的菜單和金額</li>
-  <li>店家確認後告訴你匯款方式，付款後開通</li>
+  <li>同時收到匯款資訊，付款後回傳末五碼，確認收款就開通</li>
 </ol>
 <p style="margin-top:22px"><a class="btn line" href="{html.escape(bind_url, quote=True)}">用 LINE 傳預約碼</a></p>
 <p class="hint" style="margin-top:12px">按了沒反應？先<a href="{html.escape(friend_url, quote=True)}">加一日樂食 LINE 好友</a>，再自己打「預約碼 {html.escape(code)}」。沒有 LINE 也沒關係，我們會打電話給你。</p>
@@ -678,7 +678,7 @@ def register_routes(app, *, db_path_getter, page_context, oa_id: str, friend_url
             "code": code, "plan": answers.get("plan") or "四週包月", "days": answers.get("days") or [],
             "pickup": row[0], "quote": quote,
             "summary": quote_lines(quote),
-            "next_step": f"請本人加一日樂食 LINE（{oa_id}）傳「預約碼 {code}」，店家確認後才需要付款。",
+            "next_step": f"請本人加一日樂食 LINE（{oa_id}）傳「預約碼 {code}」，會收到同一份菜單、金額和匯款資訊；付款期限前匯款即可。",
         }, headers={"Cache-Control": "no-store"})
 
     @app.get("/plan/reserve/done", response_class=HTMLResponse, include_in_schema=False)
