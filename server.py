@@ -6379,7 +6379,7 @@ def process_subscription_form_payload(data: dict, *, preview: dict | None = None
             delivery_type, delivery_info.get("delivery_fee", 0), delivery_fee_per_trip, delivery_info.get("distance_text")
         ) if (is_delivery and address) else ""
         delivery_days_line = f"\n📦 本期配送天數：{delivery_days_count} 天" if is_delivery else ""
-        delivery_total_line = f"\n🚚 四週外送費：${delivery_total_fee}" if is_delivery else ""
+        delivery_total_line = f"\n🚚 本期外送費：${delivery_total_fee}" if is_delivery else ""
         self_pickup_line = "\n🛍️ 本期為自取，不產生外送費。" if (pickup_method and not is_delivery) else ""
         push_msg = (
             f"🎉 {name}，包月資料已收到！\n\n"
@@ -6394,11 +6394,12 @@ def process_subscription_form_payload(data: dict, *, preview: dict | None = None
             f"{_start_date_line(start_date)}"
             f"{fixed_meal_picks.customer_lines(fixed_usable, fixed_unsafe, fixed_unknown, total_meals=len(plan_requests) * 2)}\n"
             "📌 下一步流程\n"
-            "1️⃣ 客服確認餐數、取餐日期、外送費與最終金額\n"
-            "2️⃣ 確認無誤後提供付款資訊\n"
-            "3️⃣ 付款完成後，客服會正式開通，不需要您再填一次表單\n"
+            "1️⃣ 店家確認後，會傳匯款資訊給你\n"
+            "2️⃣ 匯款後回傳帳號末五碼或截圖\n"
+            "3️⃣ 確認收款就正式開通，不用再填一次資料\n"
             "4️⃣ 開通後即可使用專屬菜單與 AI 營養管理\n\n"
-            "📋 點下方「查看配餐預覽」查看完整日期與餐點；「我的方案」可查看待確認狀態，或找客服調整。"
+            f"📋 想看每天排了什麼：點下方「查看配餐預覽」，或直接傳「配餐預覽 #{order_id}」。\n"
+            "「我的方案」可查看待確認狀態，想調整請傳「找客服」。"
         )
         line_bot_api.push_message(
             user_id,
