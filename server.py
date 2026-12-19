@@ -13116,6 +13116,30 @@ def list_pending_subscription_orders(limit=20):
 _ACTIVATION_NOTIFICATION_SCOPE = "subscription-activation-success/v3-customer-code"
 
 
+AI_HANDOFF_INTRO = (
+    "🤖 有在用 AI 助理（例如 Muse、ChatGPT）嗎？\n"
+    "把下一則訊息整段複製，貼回你訂餐的那個 AI 對話（沒有的話開新對話也可以），"
+    "它就能讀到你的包月菜單和目標，幫你每天記錄、晚上 8 點提醒今天還差多少。\n"
+    "這個連結只給你自己用，請不要轉給別人；想換新連結傳「我的菜單連結」。"
+)
+
+
+def ai_handoff_texts(uid: str) -> list[str]:
+    """開通後讓客人回到自己的 AI 助理：說明一則＋可一鍵複製的提示詞一則。"""
+    url = issue_my_menu_link(uid)
+    return [AI_HANDOFF_INTRO, my_menu_link.muse_prompt(url)]
+
+
+def _schedule_ai_handoff(uid: str, delay: float = 3.0) -> None:
+    """兌換成功的回覆送出後再推（推播比回覆早到會排在前面）。失敗不影響開通。"""
+    def _push():
+        try:
+            line_bot_api.push_message(uid, [TextSendMessage(text=t) for t in ai_handoff_texts(uid)])
+        except Exception as exc:
+            print(f"⚠️ AI 助理交接訊息推播失敗: {type(exc).__name__}")
+    threading.Timer(delay, _push).start()
+
+
 def _activation_success_message(order_id: int, vip_code: str) -> str:
     """Canonical v3 body sends the existing owner-bound code to the order customer."""
     return (
@@ -13545,6 +13569,7 @@ def redeem_code(uid, code):
             raise
 
     if linked_order and linked_order[1] and linked_order[2] == "activated":
+        _schedule_ai_handoff(uid)
         return exp, (
             "🎉 兌換成功，包月會員權限已啟用！\n"
             "您先前填寫的包月資料已由客服付款確認後轉正式，\n"

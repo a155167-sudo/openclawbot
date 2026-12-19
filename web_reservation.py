@@ -577,6 +577,7 @@ def render_done(*, code: str, summary: str, meals: int, low: int, high: int, bin
   <li>加一日樂食 LINE，傳「預約碼 {html.escape(code)}」</li>
   <li>大約 1 分鐘內收到排好的菜單和金額</li>
   <li>同時收到匯款資訊，付款後回傳末五碼，確認收款就開通</li>
+  <li>開通後 LINE 會傳一段給 AI 助理的文字，貼回你的 AI 對話（例如 Muse），它就能每天幫你記錄</li>
 </ol>
 <p style="margin-top:22px"><a class="btn line" href="{html.escape(bind_url, quote=True)}">用 LINE 傳預約碼</a></p>
 <p class="hint" style="margin-top:12px">按了沒反應？先<a href="{html.escape(friend_url, quote=True)}">加一日樂食 LINE 好友</a>，再自己打「預約碼 {html.escape(code)}」。沒有 LINE 也沒關係，我們會打電話給你。</p>
