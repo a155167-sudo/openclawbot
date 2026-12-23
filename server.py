@@ -13140,13 +13140,41 @@ def _schedule_ai_handoff(uid: str, delay: float = 3.0) -> None:
     threading.Timer(delay, _push).start()
 
 
+def _auto_redeem_activation_code(order_id: int, user_id: str, vip_code: str) -> str:
+    """付款確認開通後直接幫客人兌換開通碼（訂單本來就綁在他的 LINE），客人不用再複製貼上。
+    回傳附在管理員回覆後面的一句話；已兌換過（重送通知）回空字串。
+    失敗不擋開通：客人仍可用訊息裡的備查開通碼自己兌換。"""
+    try:
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            row = conn.execute("SELECT is_used FROM vips WHERE code=?", (vip_code,)).fetchone()
+        if row is None or int(row[0] or 0):
+            return ""
+        exp, msg = redeem_code(user_id, vip_code)
+    except Exception as exc:
+        exp, msg = None, type(exc).__name__
+    print(f"{'✅' if exp else '⚠️'} auto_redeem order_id={order_id} ok={bool(exp)}")
+    if exp:
+        return f"\n會員權限已自動啟用（到 {exp}），客人不用再傳開通碼。"
+    return f"\n⚠️ 自動啟用會員失敗：{msg}\n請客人把開通訊息最後的「備查開通碼」傳回來兌換。"
+
+
+def _order_from_web_reservation(order_id: int) -> bool:
+    try:
+        with closing(sqlite3.connect(DB_PATH)) as conn:
+            return conn.execute("SELECT 1 FROM web_reservations WHERE order_id=? LIMIT 1",
+                                (order_id,)).fetchone() is not None
+    except sqlite3.Error:
+        return False
+
+
 def _activation_success_message(order_id: int, vip_code: str) -> str:
     """Canonical v3 body sends the existing owner-bound code to the order customer."""
     return (
         f"🎉 訂單 #{order_id} 付款已確認，包月已正式開通！\n"
-        f"請複製並傳送以下專屬開通碼，完成會員權限啟用：\n{vip_code}\n\n"
-        "您先前填寫的包月資料已轉正式，不需要再填一次表單。\n\n"
-        "✅ 專屬排餐與正式試算表已同步建立。"
+        "系統已自動幫你啟用會員權限，不用再傳任何碼，也不用再填一次表單。\n\n"
+        "✅ 專屬排餐與正式試算表已同步建立，開始日當天會照菜單送餐。\n"
+        "有在用 AI 助理的話，傳「我的菜單連結」就能拿到給它看的連結。\n\n"
+        f"（備查）開通碼：{vip_code}　如果之後顯示尚未啟用，把這組碼傳給我們就好。"
     )
 
 
@@ -13397,6 +13425,7 @@ def update_subscription_order_status(order_id: int, status: str, admin_uid: str,
             "未向顧客發送開通成功或開通碼。"
         )
     if status == "activated":
+        redeem_note = _auto_redeem_activation_code(order_id, user_id, vip_code)
         delivered, attempted = _deliver_activation_success_notification(order_id, user_id, customer_msg)
         if not delivered:
             return False, (
@@ -13413,9 +13442,9 @@ def update_subscription_order_status(order_id: int, status: str, admin_uid: str,
     recipient_hint = f"{customer_name or '顧客'}（UID末8碼：{str(user_id)[-8:]}）" if user_id else (customer_name or '顧客')
     if activation_replay:
         notification = "已發送先前保留的單次通知" if attempted else "成功通知先前已送達"
-        return True, f"✅ 訂單 #{order_id} 已開通；沿用原開通碼，{notification}。\n系統已直接傳送開通碼給此訂單顧客，無需手動轉交。"
+        return True, f"✅ 訂單 #{order_id} 已開通；沿用原開通碼，{notification}。{redeem_note}"
     if status == "activated":
-        return True, f"✅ 訂單 #{order_id} 已開通，已將開通碼直接傳送給 {recipient_hint}。\n無需手動轉交。"
+        return True, f"✅ 訂單 #{order_id} 已開通，已通知 {recipient_hint}。{redeem_note}"
     return True, f"✅ 訂單 #{order_id} 已更新為 {status}，並已推播給 {recipient_hint}。"
 
 
@@ -13569,7 +13598,8 @@ def redeem_code(uid, code):
             raise
 
     if linked_order and linked_order[1] and linked_order[2] == "activated":
-        _schedule_ai_handoff(uid)
+        if _order_from_web_reservation(int(linked_order[0])):
+            _schedule_ai_handoff(uid)
         return exp, (
             "🎉 兌換成功，包月會員權限已啟用！\n"
             "您先前填寫的包月資料已由客服付款確認後轉正式，\n"
