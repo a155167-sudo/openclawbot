@@ -190,14 +190,12 @@ def test_generic_409_is_unknown_and_not_retried(tmp_path, monkeypatch):
         ).fetchone() == ("unknown",)
 
 
-def test_activation_code_is_pushed_as_its_own_message():
+def test_activation_message_needs_no_code_from_customer():
     message = server._activation_success_message(6, "#VIPORDER-J2YG6T")
-    body, code = server._activation_push_texts(message)
-    assert code == "#VIPORDER-J2YG6T"
-    assert "#VIPORDER-" not in body
-    assert body.startswith("🎉 訂單 #6 付款已確認")
-    assert "下一則訊息" in body
-    assert "\n\n\n" not in body
+    parts = server._activation_push_texts(message)
+    assert parts == [message]  # 開通碼只是備查，不再單獨一則要客人複製
+    assert message.startswith("🎉 訂單 #6 付款已確認") and "不用再傳任何碼" in message
+    assert "（備查）開通碼：#VIPORDER-J2YG6T" in message and "\n\n\n" not in message
 
 
 def test_activation_split_falls_back_to_single_message_without_code():

@@ -20,7 +20,7 @@ def test_completed_activation_pushes_original_code_to_order_owner_once(tmp_path,
         assert conn.execute('SELECT count(*) FROM vips').fetchone()[0] == 1
     assert pushes[0][0] == OWNER
     assert code in pushes[0][1]
-    assert '複製' in pushes[0][1]
+    assert '不用再傳任何碼' in pushes[0][1]  # 開通後自動啟用，開通碼只是備查
     assert '請轉交' not in message
     assert server.update_subscription_order_status(1, 'activated', 'synthetic-admin')[0]
     assert len(pushes) == 1
@@ -81,7 +81,7 @@ def test_fresh_activation_returns_code_directly_to_customer(tmp_path, monkeypatc
     assert len(pushes) == 1
     assert code in pushes[0][1]
     assert '#VIP' in pushes[0][1]
-    assert '複製' in pushes[0][1]
+    assert '不用再傳任何碼' in pushes[0][1]  # 開通後自動啟用，開通碼只是備查
     replay_ok, replay_message = server.update_subscription_order_status(1, 'activated', 'synthetic-admin')
     assert replay_ok and code not in replay_message
     assert len(pushes) == 1
